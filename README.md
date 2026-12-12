@@ -75,6 +75,16 @@ Il lit tes courriels, connaît ton agenda, te rappelle tes rendez-vous et te fai
 - Journal : `tail -20 ~/.openjarvis/jarvis-voix.log` — Redémarrer : `pkill -f jarvis_voix.py` (relancé en 15 s).
 - Désactive la **mise en veille** de Windows, sinon Jarvis ne répond plus.
 
+### Jarvis dans l'auto (téléphone + Tailscale)
+Le cerveau reste sur le PC de la maison ; le téléphone sert de micro et de haut-parleur (dans l'auto par CarPlay ou Bluetooth).
+1. Installe **Tailscale** sur le PC Windows et sur l'iPhone, avec le même compte.
+2. `~/.jarvis-voix/bin/python ~/jarvis_voix.py auto` : crée une clé secrète et affiche le lien à ouvrir sur le téléphone.
+3. Dans PowerShell : `tailscale serve --bg 8765` (une seule fois).
+4. Sur l'iPhone, ouvre le lien dans Safari, puis Partager → « Sur l'écran d'accueil ».
+5. Dans l'auto : touche le cercle et parle. Mode « Conversation » : il réécoute 6 s après chaque réponse. Bouton « Mon récap ».
+- La page n'est accessible que par ton réseau Tailscale **et** avec la clé. Nouvelle clé : `… jarvis_voix.py auto nouvelle`.
+- Le PC doit rester allumé (pas de mise en veille). Les commandes du PC (« mets de la musique ») agissent sur le PC de la maison.
+
 Note : `telephone.sh` est l'ancienne méthode (connecteur Telegram intégré à OpenJarvis, texte seulement) ; Jarvis Voix la remplace.
 
 ## Configuration

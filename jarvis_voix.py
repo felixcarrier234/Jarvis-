@@ -19,6 +19,7 @@ Usage :
     python jarvis_voix.py accelerer  # reconnaissance vocale sur la carte graphique (NVIDIA)
     python jarvis_voix.py google     # autoriser Jarvis à modifier ton Google Agenda
     python jarvis_voix.py memoire    # rendre à Windows la mémoire inutilisée (moins de RAM prise)
+    python jarvis_voix.py auto       # Jarvis dans l'auto : lien pour le téléphone (Tailscale)
     python jarvis_voix.py diagnostic # tout tester
 
 Parle directement à Ollama (le moteur d'IA local installé avec OpenJarvis).
@@ -3175,6 +3176,224 @@ majMainsLibres(); connecter(); recap();
 """
 
 
+# Page « Jarvis dans l'auto » : sur le téléphone (Safari), par Tailscale.
+# Le son de la réponse sort du téléphone (donc dans l'auto par CarPlay ou Bluetooth).
+PAGE_AUTO = r"""<!doctype html>
+<html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Jarvis">
+<meta name="theme-color" content="#03070f">
+<title>Jarvis</title>
+<style>
+  :root { --bg:#03070f; --text:#d8f6ff; --muted:#6f9bb0; --cyan:#3fd8ff; --amber:#ffb547; --red:#ff6b6b; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { height:100%; margin:0; }
+  body { background:radial-gradient(ellipse at 50% 35%, #082036 0%, var(--bg) 65%); color:var(--text);
+         font:17px/1.4 -apple-system, system-ui, sans-serif; display:flex; flex-direction:column; align-items:center;
+         padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom); user-select:none; -webkit-user-select:none; }
+  header { width:100%; max-width:520px; display:flex; justify-content:space-between; align-items:center; padding:14px 0 4px; }
+  .logo { font-weight:600; letter-spacing:.42em; color:var(--cyan); text-shadow:0 0 12px #3fd8ff88; }
+  #conv { font-size:13px; color:var(--muted); background:none; border:1px solid #123446; border-radius:20px; padding:6px 12px; }
+  #conv[aria-pressed="true"] { color:var(--cyan); border-color:var(--cyan); }
+  main { flex:1; width:100%; max-width:520px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:22px; }
+  #reacteur { width:min(68vw, 300px); aspect-ratio:1; border-radius:50%; border:none; cursor:pointer;
+              background:radial-gradient(circle, #bff4ff 0%, #3fd8ff 18%, #0b4a63 48%, #04121d 72%);
+              box-shadow:0 0 40px #3fd8ff66, inset 0 0 40px #3fd8ff55; transition:transform .15s, box-shadow .3s; }
+  body.ecoute #reacteur { animation:pouls 1s ease-in-out infinite; box-shadow:0 0 70px #3fd8ffaa, inset 0 0 50px #3fd8ff88; }
+  body.pense #reacteur { filter:hue-rotate(160deg) saturate(1.4); animation:pouls 1.6s ease-in-out infinite; }
+  body.parle #reacteur { box-shadow:0 0 90px #3fd8ffcc, inset 0 0 60px #bff4ff; }
+  @keyframes pouls { 50% { transform:scale(1.06); } }
+  #statut { font-size:20px; letter-spacing:.12em; text-transform:uppercase; color:var(--cyan); min-height:1.4em; text-align:center; }
+  #dernier { width:100%; min-height:5.5em; max-height:34vh; overflow-y:auto; font-size:16px; }
+  .moi { color:var(--muted); margin:6px 0; }
+  .jarvis { margin:6px 0 14px; }
+  .erreur { color:var(--red); }
+  footer { display:flex; gap:10px; padding:10px 0 16px; }
+  footer button { font-size:15px; color:var(--text); background:#071524; border:1px solid #123446; border-radius:14px; padding:12px 18px; }
+</style></head><body class="repos">
+<header><div class="logo">JARVIS</div><button id="conv" aria-pressed="true">Conversation</button></header>
+<main>
+  <button id="reacteur" aria-label="Parler à Jarvis"></button>
+  <div id="statut">Touchez pour parler</div>
+  <div id="dernier"></div>
+</main>
+<footer><button id="recap">📋 Mon récap</button><button id="stop">■ Stop</button></footer>
+<script>
+const $ = id => document.getElementById(id);
+const libelles = { repos:'Touchez pour parler', ecoute:'Je vous écoute…', pense:'Je réfléchis…', parle:'Jarvis parle', suivi:'Je vous écoute…' };
+let etat = 'repos', flux = null, ctx = null, analyseur = null, enreg = null, morceaux = [], minuterie = null, verrou = null;
+let conversation = true;
+try { conversation = localStorage.getItem('jarvis-auto-conv') !== 'non'; } catch (e) {}
+const lecteur = new Audio(); lecteur.playsInline = true;
+const SILENCE = 'data:audio/mpeg;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjYwLjE2LjEwMAAAAAAAAAAAAAAA//NwwAAAAAAAAAAAAEluZm8AAAAPAAAABgAAAykAWlpaWlpaWlpaWlpaWlpaWnt7e3t7e3t7e3t7e3t7e3t7nJycnJycnJycnJycnJycnL29vb29vb29vb29vb29vb293t7e3t7e3t7e3t7e3t7e3t7/////////////////////AAAAAExhdmM2MC4zMQAAAAAAAAAAAAAAACQCowAAAAAAAAMpso+sIAAAAAAAAAAAAAAAAAD/80DEAAAAA0gAAAAATEFNRTMuMTAwVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQsRbAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQMSkAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NCxKMAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NAxKQAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/80LEowAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU=';
+
+function changeEtat(v) { etat = v; document.body.className = v; $('statut').textContent = libelles[v] || v; }
+function bulle(texte, qui) {
+  const p = document.createElement('div'); p.className = qui; p.textContent = texte;
+  if (qui === 'moi') $('dernier').innerHTML = '';
+  $('dernier').appendChild(p); $('dernier').scrollTop = 1e6;
+}
+function majConv() { $('conv').setAttribute('aria-pressed', conversation); }
+function bip(freq = 880, duree = 0.12) {
+  try { const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = freq; g.gain.value = 0.15;
+        o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + duree); } catch (e) {}
+}
+async function garderEcranAllume() {
+  try { if ('wakeLock' in navigator && !verrou) { verrou = await navigator.wakeLock.request('screen'); verrou.onrelease = () => verrou = null; } } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') garderEcranAllume(); });
+
+async function preparer() {
+  // Doit se faire pendant un toucher (règle de Safari pour le son et le micro).
+  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx.state === 'suspended') await ctx.resume();
+  if (!lecteur.dataset.ok) { lecteur.src = SILENCE; try { await lecteur.play(); } catch (e) {} lecteur.dataset.ok = '1'; }
+  if (!flux) {
+    flux = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    analyseur = ctx.createAnalyser(); analyseur.fftSize = 1024;
+    ctx.createMediaStreamSource(flux).connect(analyseur);
+  }
+  garderEcranAllume();
+}
+function typeAudio() {
+  for (const t of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'])
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(t)) return t;
+  return '';
+}
+function niveau() {
+  const d = new Uint8Array(analyseur.fftSize); analyseur.getByteTimeDomainData(d);
+  let s = 0; for (const v of d) { const x = (v - 128) / 128; s += x * x; } return Math.sqrt(s / d.length);
+}
+function ecouter(suivi = false) {
+  clearInterval(minuterie); morceaux = [];
+  const type = typeAudio();
+  enreg = new MediaRecorder(flux, type ? { mimeType: type } : undefined);
+  enreg.ondataavailable = e => { if (e.data.size) morceaux.push(e.data); };
+  enreg.onstop = envoyerAudio;
+  enreg.start(250);
+  changeEtat(suivi ? 'suivi' : 'ecoute'); if (!suivi) bip();
+  // Fond sonore mesuré au début (moteur, route), puis fin de phrase après 1,3 s de silence.
+  let fond = 0, n = 0, parle = false, dernierSon = 0; const debut = Date.now();
+  minuterie = setInterval(() => {
+    const v = niveau(), t = Date.now() - debut;
+    if (t < 400) { fond = (fond * n + v) / (++n); return; }
+    const seuil = Math.max(0.02, fond * 2.5);
+    if (v > seuil) { parle = true; dernierSon = Date.now(); }
+    if ((parle && Date.now() - dernierSon > 1300) || t > 20000 || (!parle && t > (suivi ? 6000 : 8000))) {
+      clearInterval(minuterie); enreg._parle = parle; enreg.stop();
+    }
+  }, 80);
+}
+async function envoyerAudio() {
+  const parle = enreg && enreg._parle;
+  if (!parle) { changeEtat('repos'); return; }
+  changeEtat('pense'); bip(660, 0.08);
+  const blob = new Blob(morceaux, { type: enreg.mimeType || 'audio/mp4' });
+  try {
+    const r = await fetch('/parler', { method: 'POST', headers: { 'X-Jarvis': '1', 'Content-Type': blob.type }, body: blob, credentials: 'same-origin' });
+    if (r.status === 403) throw new Error('accès refusé : rouvrez le lien avec la clé');
+    const d = await r.json();
+    if (d.question) bulle(d.question, 'moi');
+    bulle(d.reponse || '…', 'jarvis');
+    await dire(d.reponse, d.audio);
+    if (conversation && d.question) ecouter(true); else changeEtat('repos');
+  } catch (e) {
+    bulle('Jarvis ne répond pas (' + e.message + '). Le PC est-il allumé ?', 'erreur'); changeEtat('repos');
+  }
+}
+function dire(texte, audio) {
+  changeEtat('parle');
+  return new Promise(fin => {
+    if (audio) {
+      lecteur.onended = lecteur.onerror = () => fin();
+      lecteur.src = 'data:audio/mpeg;base64,' + audio;
+      lecteur.play().catch(() => fin());
+    } else if (texte && 'speechSynthesis' in window) {
+      const u = new SpeechSynthesisUtterance(texte); u.lang = 'fr-CA'; u.onend = u.onerror = () => fin();
+      speechSynthesis.speak(u);
+    } else fin();
+  });
+}
+function arreter() {
+  clearInterval(minuterie);
+  if (enreg && enreg.state === 'recording') { enreg._parle = false; enreg.stop(); }
+  lecteur.pause(); try { speechSynthesis.cancel(); } catch (e) {}
+  changeEtat('repos');
+}
+$('reacteur').onclick = async () => {
+  try {
+    await preparer();
+    if (etat === 'parle') { lecteur.pause(); try { speechSynthesis.cancel(); } catch (e) {} lecteur.onended && lecteur.onended(); return; }
+    if (etat === 'ecoute' || etat === 'suivi') { arreter(); return; }
+    if (etat === 'pense') return;
+    ecouter();
+  } catch (e) { bulle('Micro refusé : Réglages → Safari → Micro → Autoriser. (' + e.message + ')', 'erreur'); }
+};
+$('stop').onclick = arreter;
+$('conv').onclick = () => { conversation = !conversation; try { localStorage.setItem('jarvis-auto-conv', conversation ? 'oui' : 'non'); } catch (e) {} majConv(); };
+$('recap').onclick = async () => {
+  try { await preparer(); changeEtat('pense');
+    const r = await fetch('/recap', { method: 'POST', headers: { 'X-Jarvis': '1', 'Content-Type': 'application/json' }, body: '{}', credentials: 'same-origin' });
+    const d = await r.json(); bulle('📋 ' + (d.reponse || ''), 'jarvis'); await dire(d.reponse, d.audio); changeEtat('repos');
+  } catch (e) { bulle('Récap impossible (' + e.message + ').', 'erreur'); changeEtat('repos'); }
+};
+majConv();
+</script></body></html>
+"""
+
+
+def cle_auto_valide(request) -> bool:
+    import hmac
+
+    cle = load_settings().get("cle_auto", "")
+    donnee = request.query.get("cle") or request.cookies.get("jarvis_cle") or ""
+    return bool(cle) and hmac.compare_digest(donnee.encode(), cle.encode())
+
+
+def nom_tailscale() -> str:
+    """Adresse Tailscale de l'ordi (ex. mon-pc.tail1234.ts.net), ou "" si introuvable."""
+    for cmd in (["tailscale", "status", "--json"],
+                ["powershell.exe", "-NoProfile", "-Command", "tailscale status --json"]):
+        if not shutil.which(cmd[0]):
+            continue
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            nom = json.loads(r.stdout).get("Self", {}).get("DNSName", "").rstrip(".")
+            if nom:
+                return nom
+        except Exception:  # noqa: BLE001
+            pass
+    return ""
+
+
+def configurer_auto() -> None:
+    """Prépare Jarvis pour l'auto : clé secrète + lien à ouvrir sur le téléphone."""
+    import secrets
+
+    s = load_settings()
+    if "nouvelle" in sys.argv[2:] or not s.get("cle_auto"):
+        s["cle_auto"] = secrets.token_urlsafe(18)
+        save_settings(s)
+    nom = nom_tailscale()
+    print("\n=== Jarvis dans l'auto ===\n")
+    print("1. Installe Tailscale sur ce PC (tailscale.com/download, version Windows) et sur ton iPhone")
+    print("   (App Store), connecte-toi avec le MÊME compte sur les deux.")
+    print("2. Dans PowerShell sur Windows (une seule fois, ça reste actif) :")
+    print(f"      tailscale serve --bg {WEB_PORT}")
+    print("   (Si Tailscale demande d'activer HTTPS, clique sur le lien qu'il affiche et accepte.)")
+    print("3. Sur l'iPhone, dans Safari, ouvre ce lien (envoie-le-toi par Telegram) :")
+    hote = nom or "NOM-DE-TON-PC.TON-RESEAU.ts.net"
+    print(f"      https://{hote}/auto?cle={s['cle_auto']}")
+    if not nom:
+        print("   (Remplace le début par l'adresse de ton PC affichée dans l'appli Tailscale.)")
+    print("4. Dans Safari : bouton Partager → « Sur l'écran d'accueil ». Tu as une icône Jarvis.")
+    print("5. Dans l'auto : ouvre Jarvis, touche le cercle et parle. Il répond dans les haut-parleurs.\n")
+    print("Clé perdue ou partagée par erreur ? Relance avec :  jarvis_voix.py auto nouvelle\n")
+
+
 async def tts_base64(text: str) -> str | None:
     import base64
 
@@ -3420,16 +3639,30 @@ def build_web_app():
     from aiohttp import web
 
     allowed_hosts = {f"localhost:{WEB_PORT}", f"127.0.0.1:{WEB_PORT}", f"[::1]:{WEB_PORT}"}
+    pages_auto = {"/auto", "/parler", "/ecrire", "/recap"}
 
     @web.middleware
     async def securite(request, handler):
-        # Seulement depuis cet ordinateur, et pas depuis un autre site web.
         origin = request.headers.get("Origin")
-        if request.host not in allowed_hosts or (origin and origin.split("//")[-1] not in allowed_hosts):
-            return web.Response(status=403, text="Accès refusé")
+        passe_par_proxy = any(h in request.headers for h in ("X-Forwarded-For", "Tailscale-User-Login", "X-Forwarded-Host"))
+        local = (not passe_par_proxy and request.host in allowed_hosts
+                 and not (origin and origin.split("//")[-1] not in allowed_hosts))
+        if not local:
+            # Depuis le téléphone (Tailscale) : seulement la page de l'auto, et avec la clé secrète.
+            if request.path not in pages_auto or not cle_auto_valide(request):
+                return web.Response(status=403, text="Accès refusé")
         if request.method == "POST" and request.headers.get("X-Jarvis") != "1":
             return web.Response(status=403, text="Accès refusé")
         return await handler(request)
+
+    async def page_auto(request):
+        if request.query.get("cle"):
+            # Le lien avec la clé n'est ouvert qu'une fois : la clé reste ensuite dans un témoin du téléphone.
+            r = web.HTTPFound("/auto")
+            r.set_cookie("jarvis_cle", request.query["cle"], max_age=400 * 86400, secure=True,
+                         httponly=True, samesite="Strict")
+            raise r
+        return web.Response(text=PAGE_AUTO, content_type="text/html", headers={"Cache-Control": "no-store"})
 
     async def index(request):
         return web.Response(text=PAGE, content_type="text/html", headers={"Cache-Control": "no-store"})
@@ -3448,7 +3681,8 @@ def build_web_app():
         data = await request.read()
         if len(data) < 2000:
             return await reponse("")
-        ext = ".ogg" if "ogg" in request.content_type else ".webm"
+        ct = request.content_type
+        ext = ".ogg" if "ogg" in ct else ".m4a" if ("mp4" in ct or "aac" in ct or "m4a" in ct) else ".webm"
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "micro" + ext)
             Path(path).write_bytes(data)
@@ -3507,7 +3741,7 @@ def build_web_app():
             await session.arreter_flux()
         return ws
 
-    app.add_routes([web.get("/", index), web.post("/parler", parler), web.post("/ecrire", ecrire),
+    app.add_routes([web.get("/", index), web.get("/auto", page_auto), web.post("/parler", parler), web.post("/ecrire", ecrire),
                     web.post("/recap", recap), web.post("/stop", stop), web.get("/ws", ws_handler)])
     return app
 
@@ -3642,5 +3876,7 @@ if __name__ == "__main__":
         connecter_google()
     elif len(sys.argv) > 1 and sys.argv[1] in ("memoire", "mémoire", "memoire-wsl"):
         memoire_wsl()
+    elif len(sys.argv) > 1 and sys.argv[1] in ("auto", "voiture", "char"):
+        configurer_auto()
     else:
         main()
