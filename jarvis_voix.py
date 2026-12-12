@@ -3225,6 +3225,8 @@ PAGE_AUTO = r"""<!doctype html>
 const $ = id => document.getElementById(id);
 const libelles = { repos:'Touchez pour parler', ecoute:'Je vous écoute…', pense:'Je réfléchis…', parle:'Jarvis parle', suivi:'Je vous écoute…' };
 let etat = 'repos', flux = null, ctx = null, analyseur = null, enreg = null, morceaux = [], minuterie = null, verrou = null;
+let CLE = new URLSearchParams(location.search).get('cle') || '';
+try { if (CLE) localStorage.setItem('jarvis-cle', CLE); else CLE = localStorage.getItem('jarvis-cle') || ''; } catch (e) {}
 let conversation = true;
 try { conversation = localStorage.getItem('jarvis-auto-conv') !== 'non'; } catch (e) {}
 const lecteur = new Audio(); lecteur.playsInline = true;
@@ -3293,7 +3295,7 @@ async function envoyerAudio() {
   changeEtat('pense'); bip(660, 0.08);
   const blob = new Blob(morceaux, { type: enreg.mimeType || 'audio/mp4' });
   try {
-    const r = await fetch('/parler', { method: 'POST', headers: { 'X-Jarvis': '1', 'Content-Type': blob.type }, body: blob, credentials: 'same-origin' });
+    const r = await fetch('/parler', { method: 'POST', headers: { 'X-Jarvis': '1', 'X-Jarvis-Cle': CLE, 'Content-Type': blob.type }, body: blob, credentials: 'same-origin' });
     if (r.status === 403) throw new Error('accès refusé : rouvrez le lien avec la clé');
     const d = await r.json();
     if (d.question) bulle(d.question, 'moi');
@@ -3336,7 +3338,7 @@ $('stop').onclick = arreter;
 $('conv').onclick = () => { conversation = !conversation; try { localStorage.setItem('jarvis-auto-conv', conversation ? 'oui' : 'non'); } catch (e) {} majConv(); };
 $('recap').onclick = async () => {
   try { await preparer(); changeEtat('pense');
-    const r = await fetch('/recap', { method: 'POST', headers: { 'X-Jarvis': '1', 'Content-Type': 'application/json' }, body: '{}', credentials: 'same-origin' });
+    const r = await fetch('/recap', { method: 'POST', headers: { 'X-Jarvis': '1', 'X-Jarvis-Cle': CLE, 'Content-Type': 'application/json' }, body: '{}', credentials: 'same-origin' });
     const d = await r.json(); bulle('📋 ' + (d.reponse || ''), 'jarvis'); await dire(d.reponse, d.audio); changeEtat('repos');
   } catch (e) { bulle('Récap impossible (' + e.message + ').', 'erreur'); changeEtat('repos'); }
 };
@@ -3349,7 +3351,8 @@ def cle_auto_valide(request) -> bool:
     import hmac
 
     cle = load_settings().get("cle_auto", "")
-    donnee = request.query.get("cle") or request.cookies.get("jarvis_cle") or ""
+    donnee = (request.query.get("cle") or request.headers.get("X-Jarvis-Cle")
+              or request.cookies.get("jarvis_cle") or "")
     return bool(cle) and hmac.compare_digest(donnee.encode(), cle.encode())
 
 
@@ -3650,19 +3653,18 @@ def build_web_app():
         if not local:
             # Depuis le téléphone (Tailscale) : seulement la page de l'auto, et avec la clé secrète.
             if request.path not in pages_auto or not cle_auto_valide(request):
-                return web.Response(status=403, text="Accès refusé")
+                return web.Response(status=403, text="Accès refusé (clé manquante ou incorrecte). Rouvre le lien complet donné par : jarvis_voix.py auto")
         if request.method == "POST" and request.headers.get("X-Jarvis") != "1":
             return web.Response(status=403, text="Accès refusé")
         return await handler(request)
 
     async def page_auto(request):
+        # La clé reste dans le lien : l'icône sur l'écran d'accueil de l'iPhone la garde avec elle.
+        r = web.Response(text=PAGE_AUTO, content_type="text/html", headers={"Cache-Control": "no-store"})
         if request.query.get("cle"):
-            # Le lien avec la clé n'est ouvert qu'une fois : la clé reste ensuite dans un témoin du téléphone.
-            r = web.HTTPFound("/auto")
             r.set_cookie("jarvis_cle", request.query["cle"], max_age=400 * 86400, secure=True,
-                         httponly=True, samesite="Strict")
-            raise r
-        return web.Response(text=PAGE_AUTO, content_type="text/html", headers={"Cache-Control": "no-store"})
+                         httponly=True, samesite="Lax")
+        return r
 
     async def index(request):
         return web.Response(text=PAGE, content_type="text/html", headers={"Cache-Control": "no-store"})
