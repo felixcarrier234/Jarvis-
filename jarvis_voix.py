@@ -2598,6 +2598,122 @@ async def gerer_routine(q: str) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------------------
+# Routines à la voix : « Bonne nuit », « Bon matin », « Je pars »
+# ---------------------------------------------------------------------------
+
+BONNE_NUIT = re.compile(r"^\s*(?:jarvis\W+)?(?:bonne nuit|bonne soirée et bonne nuit|je vais (?:me )?coucher|je vais dormir)\b", re.I)
+BON_MATIN = re.compile(r"^\s*(?:jarvis\W+)?(?:bon matin|bonjour jarvis|salut jarvis,? bon matin)\b", re.I)
+JE_PARS = re.compile(r"^\s*(?:(?:ok|bon|bon ben|alors|bon bien)\W+)?(?:jarvis\W+)?(?:je pars|j.y vais|je m.en vais|je quitte|je sors|on y va|"
+                     r"je décolle|je decolle)(?:\s+(?:là|la|maintenant|au travail|travailler|à l.école|de la maison|bientôt))?"
+                     r"\s*[.!,]*\s*(?:jarvis)?\s*[.!]*\s*$", re.I)
+
+
+def _monsieur(s: dict) -> str:
+    return ", Monsieur" if s.get("majordome") else ""
+
+
+def eteindre_ecran() -> None:
+    """Met l'écran du PC en veille (il se rallume en bougeant la souris)."""
+    powershell("Add-Type -Namespace W -Name M -MemberDefinition '[DllImport(\"user32.dll\")] public static extern int "
+               "SendMessage(int h, int m, int w, int l);'; [W.M]::SendMessage(0xFFFF, 0x0112, 0xF170, 2) | Out-Null")
+
+
+async def _eteindre_ecran_apres(secondes: float) -> None:
+    await asyncio.sleep(secondes)
+    try:
+        await asyncio.to_thread(eteindre_ecran)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Écran : {exc}", flush=True)
+
+
+async def routine_bonne_nuit() -> str:
+    s = load_settings()
+    morceaux = [f"Bonne nuit{_monsieur(s)}."]
+    demain = datetime.now().astimezone().date() + timedelta(days=1)
+
+    async def agenda():
+        evs = [e for e in await _avec_cache("agenda", 120, fetch_events, s, 2) if e["start"].date() == demain]
+        if not evs:
+            return "Demain, rien à l'agenda : vous pouvez dormir tranquille." if s.get("majordome") else \
+                "Demain, rien à l'agenda : tu peux dormir tranquille."
+        e = next((x for x in evs if not x["all_day"]), evs[0])
+        quand = "toute la journée" if e["all_day"] else f"à {fmt_hour(e['start'])}"
+        return f"Demain, ton premier rendez-vous : {e['title']} {quand}" + (f", à {e['where']}." if e["where"] else ".")
+
+    async def meteo():
+        w = await _avec_cache("meteo_data", 600, weather_data, s)
+        j = w["jours"][1]
+        txt = f"Météo de demain : {j['ciel']}, de {j['min']} à {j['max']} degrés."
+        alertes = alertes_meteo(w, 1)
+        return txt + (" " + " ".join(alertes) if alertes else "")
+
+    taches = ([agenda()] if s.get("ics_url") or google_connecte() else []) + ([meteo()] if s.get("lat") else [])
+    for r in await asyncio.gather(*taches, return_exceptions=True):
+        if isinstance(r, str):
+            morceaux.append(r)
+    demain_rappels = [r for r in load_reminders() if datetime.fromisoformat(r["when"]).date() == demain]
+    if demain_rappels:
+        morceaux.append("Et n'oublie pas : " + " ; ".join(r["what"] for r in demain_rappels[:3]) + ".")
+    texte = " ".join(morceaux)
+    if shutil.which("powershell.exe"):
+        # L'écran s'éteint une fois la phrase dite (environ 14 lettres par seconde).
+        asyncio.create_task(_eteindre_ecran_apres(len(texte) / 14 + 4))
+    return texte
+
+
+async def routine_je_pars() -> str:
+    s = load_settings()
+    morceaux = []
+    now = datetime.now().astimezone()
+
+    async def prochain_rdv():
+        evs = [e for e in await _avec_cache("agenda", 120, fetch_events, s, 1)
+               if not e["all_day"] and now <= e["start"] <= now + timedelta(hours=6)]
+        if not evs:
+            return None
+        e = evs[0]
+        txt = f"Ton prochain rendez-vous : {e['title']} à {fmt_hour(e['start'])}"
+        if e["where"] and s.get("dom_lat"):
+            try:
+                g = await asyncio.to_thread(geocoder, e["where"], s)
+                if g:
+                    mins, _ = await asyncio.to_thread(duree_trajet, g[:2], s)
+                    marge = int((e["start"] - now).total_seconds() // 60) - mins
+                    txt += (f". Il faut environ {mins} minutes pour y aller, tu as {marge} minutes de marge." if marge >= 0
+                            else f". Il faut environ {mins} minutes pour y aller : tu vas être en retard de {-marge} minutes.")
+                    return txt
+            except Exception:  # noqa: BLE001
+                pass
+        return txt + "."
+
+    async def meteo():
+        w = await _avec_cache("meteo_data", 600, weather_data, s)
+        txt = f"Dehors, il fait {w['temp']} degrés, ressenti {w['ressenti']}, {w['ciel']}."
+        if w["temp"] <= -15 or w["ressenti"] <= -20:
+            txt += " Habille-toi chaudement."
+        alertes = alertes_meteo(w, 0)
+        return txt + (" " + " ".join(alertes) if alertes else "")
+
+    taches = ([prochain_rdv()] if s.get("ics_url") or google_connecte() else []) + ([meteo()] if s.get("lat") else [])
+    for r in await asyncio.gather(*taches, return_exceptions=True):
+        if isinstance(r, str):
+            morceaux.append(r)
+    morceaux.append("Bonne route" + _monsieur(s) + " !")
+    return " ".join(morceaux)
+
+
+async def gerer_routines_voix(q: str) -> str | None:
+    if BONNE_NUIT.search(q):
+        return await routine_bonne_nuit()
+    if BON_MATIN.search(q):
+        asyncio.create_task(executer_routine(load_settings(), delai=2))
+        return "Bon matin ! Je vous prépare le récap." if load_settings().get("majordome") else "Bon matin ! Je te prépare le récap."
+    if JE_PARS.search(q):
+        return await routine_je_pars()
+    return None
+
+
 async def intention(question: str) -> str | None:
     """Les commandes directes (stop, courriels, PC, trajets, rappels, mémoire, listes). None sinon → l'IA répond."""
     if MOTS_STOP.match(question):
@@ -2621,6 +2737,8 @@ async def intention(question: str) -> str | None:
     if (m := REPONDRE_SEUL.match(question)) and not re.search(r"\b(question|moi|ça|ca|cela|ceci)\b", m.group("qui") or "", re.I):
         return await demander_reponse((m.group("qui") or "").strip() or None)
     if (r := await gerer_routine(question)) is not None:
+        return r
+    if (r := await gerer_routines_voix(question)) is not None:
         return r
     if (r := await controle_pc(question)) is not None:
         return r
