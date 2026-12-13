@@ -3075,6 +3075,11 @@ PAGE = r"""<!doctype html>
   input:focus { outline:1px solid var(--cyan); }
   form button { padding:0 16px; border-radius:10px; border:1px solid var(--cyan); background:#0b3346; color:var(--cyan); font-weight:600; cursor:pointer; }
   @media (prefers-reduced-motion: reduce) { .anneau, #coeur { animation:none !important; } }
+  :root { --white:#e9fdff; }
+  #tableau { width:100%; max-width:760px; padding:0 16px 12px; }
+  @media (min-width:760px) { #tableau .grille { grid-template-columns:repeat(3, 1fr); } #tableau .carte.large { grid-column:auto; } }
+  #reacteur { transition:transform .2s cubic-bezier(.3,1.8,.5,1); } #reacteur:active { transform:scale(.96); }
+/*DYN_CSS*/
 </style></head>
 <body class="repos">
 <header>
@@ -3101,13 +3106,16 @@ PAGE = r"""<!doctype html>
 <div id="statut">En veille</div>
 <p id="aide">Dites « Hey Jarvis », cliquez sur le réacteur ou appuyez sur Espace.</p>
 <div class="commandes">
-  <button class="pilule" id="mainsLibres" aria-pressed="true">👂 « Hey Jarvis » activé</button>
-  <button class="pilule" id="micro" hidden>🎤 Activer le micro</button>
-  <button class="pilule" id="taire">🤫 Silence</button>
+  <button class="pilule dyn" id="mainsLibres" aria-pressed="true">👂 « Hey Jarvis » activé</button>
+  <button class="pilule dyn" id="micro" hidden>🎤 Activer le micro</button>
+  <button class="pilule dyn" id="taire">🤫 Silence</button>
 </div>
+<div id="tableau"><!--CARTES--></div>
 <div id="fil" aria-live="polite"></div>
-<form id="formulaire"><input id="texte" placeholder="Écrire à Jarvis…" autocomplete="off"><button>Envoyer</button></form>
+<form id="formulaire"><input id="texte" placeholder="Écrire à Jarvis…" autocomplete="off"><button class="dyn">Envoyer</button></form>
 <script>
+/*CARTES_JS*/
+
 const $ = id => document.getElementById(id), corps = document.body, fil = $('fil');
 const libelles = { repos: 'En veille', ecoute: "J'écoute…", suivi: "Je vous écoute encore…", pense: 'Analyse en cours…', parle: 'Jarvis parle' };
 let ws = null, flux = null, rec = null, etat = 'repos', dernierJarvis = null, mainsLibres = true;
@@ -3125,7 +3133,8 @@ function bulle(texte, qui, suite) {
   d.appendChild(q); d.appendChild(document.createTextNode(texte)); fil.appendChild(d);
   while (fil.children.length > 40) fil.firstChild.remove();
   fil.scrollTop = fil.scrollHeight; dernierJarvis = qui === 'jarvis' ? d : null; }
-function changeEtat(v) { etat = v; corps.className = v; $('statut').textContent = libelles[v] || v;
+function changeEtat(v) { const avant = etat; etat = v; corps.className = v; taper($('statut'), libelles[v] || v);
+  if (v !== avant && (v === 'ecoute' || v === 'parle')) balayer(); if (v === 'repos') finCarte();
   if (v !== 'ecoute' && v !== 'suivi') corps.style.setProperty('--niveau', 0); }
 function majMainsLibres() { $('mainsLibres').setAttribute('aria-pressed', mainsLibres);
   $('mainsLibres').textContent = mainsLibres ? '👂 « Hey Jarvis » activé' : '👂 « Hey Jarvis » désactivé';
@@ -3171,6 +3180,9 @@ async function recap() {
   try { const r = await fetch('/recap', { method: 'POST', headers: { 'X-Jarvis': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ pc: true }) });
     const d = await r.json(); if (d.reponse) bulle('📋 ' + d.reponse, 'jarvis'); } catch (e) {}
 }
+brancherCartes(q => envoyer({ t: 'texte', v: q }));
+function chargerInfos() { infosJarvis().catch(() => {}); }
+chargerInfos(); setInterval(chargerInfos, 5 * 60 * 1000);
 majMainsLibres(); connecter(); recap();
 </script></body></html>
 """
@@ -3209,7 +3221,8 @@ PAGE_AUTO = r"""<!doctype html>
   .horloge div { margin-top:4px; color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.15em; }
 
   .scene { position:relative; display:flex; justify-content:center; }
-  #reacteur { width:min(78vw, 330px); aspect-ratio:1; border:none; background:none; padding:0; cursor:pointer; position:relative; }
+  #reacteur { width:min(78vw, 330px); aspect-ratio:1; border:none; background:none; padding:0; cursor:pointer; position:relative; transition:transform .2s cubic-bezier(.3,1.8,.5,1); }
+  #reacteur:active { transform:scale(.95); }
   #reacteur canvas { width:100%; height:100%; display:block; }
   .lecture { position:absolute; font-size:9px; letter-spacing:.18em; color:var(--muted); text-transform:uppercase; line-height:1.5; }
   .lecture b { display:block; color:var(--cyan); font-size:12px; font-weight:500; letter-spacing:.08em; }
@@ -3219,25 +3232,7 @@ PAGE_AUTO = r"""<!doctype html>
   body.pense #statut { color:var(--amber); } body.erreur #statut { color:var(--red); }
   #transcription { text-align:center; color:var(--muted); font-size:14px; min-height:1.3em; padding:0 10px; }
 
-  .grille { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
-  .carte { position:relative; background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:10px 12px 11px; cursor:pointer;
-           overflow:hidden; min-height:96px; transition:border-color .2s, transform .1s; }
-  .carte:active { transform:scale(.98); border-color:var(--cyan); }
-  .carte::before, .carte::after { content:""; position:absolute; width:10px; height:10px; border-color:var(--cyan); border-style:solid; opacity:.8; }
-  .carte::before { top:-1px; left:-1px; border-width:2px 0 0 2px; } .carte::after { bottom:-1px; right:-1px; border-width:0 2px 2px 0; }
-  .carte.large { grid-column:1 / -1; min-height:0; }
-  .carte.alerte { border-color:#6a4a1c; } .carte.alerte::before, .carte.alerte::after { border-color:var(--amber); }
-  .titre { font-size:9.5px; letter-spacing:.24em; color:var(--muted); text-transform:uppercase; display:flex; justify-content:space-between; }
-  .titre span:last-child { color:var(--cyan); letter-spacing:.1em; }
-  .gros { font-size:30px; font-weight:300; color:var(--white); line-height:1.1; margin-top:4px; }
-  .gros small { font-size:14px; color:var(--muted); margin-left:4px; }
-  .ligne { font-size:13px; margin-top:3px; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .ligne.pale { color:var(--muted); font-size:12px; margin-top:6px; }
-  .ligne b { color:var(--cyan); font-weight:500; }
-  .barre { height:3px; background:#0e2a3a; border-radius:2px; margin-top:8px; overflow:hidden; }
-  .barre i { display:block; height:100%; background:linear-gradient(90deg, var(--cyan), #9ff0ff); width:0; transition:width .6s; }
-  .vide { color:var(--muted); font-size:12px; margin-top:6px; }
-
+/*DYN_CSS*/
   #journal { display:flex; flex-direction:column; gap:7px; max-height:30vh; overflow-y:auto; }
   .bulle { max-width:90%; padding:8px 12px; border-radius:3px 12px 12px 12px; background:var(--panel); border:1px solid var(--line);
            font-size:14px; white-space:pre-wrap; animation:entre .25s ease-out; user-select:text; -webkit-user-select:text; }
@@ -3269,46 +3264,19 @@ PAGE_AUTO = r"""<!doctype html>
 <div id="statut">Touchez le réacteur</div>
 <div id="transcription"></div>
 
-<div class="grille">
-  <div class="carte" id="cMeteo" data-q="Quelle météo pour aujourd'hui et demain ?">
-    <div class="titre"><span>Météo</span><span id="mVille"></span></div>
-    <div class="gros mono" id="mTemp">--°</div>
-    <div class="ligne" id="mCiel">…</div>
-    <div class="ligne pale mono" id="mDetail"></div>
-  </div>
-  <div class="carte" id="cAgenda" data-q="Qu'est-ce que j'ai à mon agenda aujourd'hui et demain ?">
-    <div class="titre"><span>Agenda</span><span id="aNb"></span></div>
-    <div id="aListe"><div class="vide">…</div></div>
-  </div>
-  <div class="carte" id="cCourriels" data-q="Lis-moi mes courriels importants.">
-    <div class="titre"><span>Courriels</span><span id="cNb"></span></div>
-    <div class="gros mono" id="cGros">--<small>non lus</small></div>
-    <div class="ligne pale" id="cDe"></div>
-  </div>
-  <div class="carte" id="cRappels" data-q="Quels sont mes rappels ?">
-    <div class="titre"><span>Rappels</span><span id="rNb"></span></div>
-    <div id="rListe"><div class="vide">…</div></div>
-  </div>
-  <div class="carte large" id="cHockey" data-q="C'est quoi le résultat du Canadien ?">
-    <div class="titre"><span>Canadiens</span><span>NHL</span></div>
-    <div class="ligne" id="hTexte">…</div>
-  </div>
-  <div class="carte large" id="cNouvelles" data-q="Quelles sont les nouvelles ?">
-    <div class="titre"><span>Nouvelles</span><span id="nHeure"></span></div>
-    <div id="nListe"><div class="vide">…</div></div>
-  </div>
-</div>
+<!--CARTES-->
 
 <div id="journal" aria-live="polite"></div>
 
 <div class="commandes">
-  <button id="recap">📋 Récap</button>
-  <button id="conv" aria-pressed="true">💬 Suivi</button>
-  <button id="stop">■ Silence</button>
+  <button id="recap" class="dyn">📋 Récap</button>
+  <button id="conv" class="dyn" aria-pressed="true">💬 Suivi</button>
+  <button id="stop" class="dyn">■ Silence</button>
 </div>
 <div class="note">Touchez une carte pour que Jarvis vous en parle</div>
 </div>
 <script>
+/*CARTES_JS*/
 const $ = id => document.getElementById(id);
 const libelles = { repos:'Touchez le réacteur', ecoute:'Je vous écoute', suivi:'Je vous écoute', pense:'Analyse en cours', parle:'Réponse', erreur:'Liaison perdue' };
 const modes = { repos:'Veille', ecoute:'Écoute', suivi:'Écoute', pense:'Calcul', parle:'Parole', erreur:'Erreur' };
@@ -3381,7 +3349,8 @@ function horloge() { const d = new Date();
   $('heure').textContent = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
   $('date').textContent = d.toLocaleDateString('fr-CA', { weekday:'long', day:'numeric', month:'long' }); }
 setInterval(horloge, 1000); horloge();
-function changeEtat(v) { etat = v; document.body.className = v; $('statut').textContent = libelles[v] || v; $('mode').textContent = modes[v] || v; }
+function changeEtat(v) { const avant = etat; etat = v; document.body.className = v; taper($('statut'), libelles[v] || v); $('mode').textContent = modes[v] || v;
+  if (v !== avant && (v === 'ecoute' || v === 'parle')) balayer(); if (v === 'repos' || v === 'erreur') finCarte(); }
 function bulle(texte, qui) {
   const p = document.createElement('div'); p.className = 'bulle ' + qui;
   const q = document.createElement('span'); q.className = 'qui'; q.textContent = qui === 'moi' ? 'Vous' : qui === 'erreur' ? 'Système' : 'Jarvis';
@@ -3390,33 +3359,12 @@ function bulle(texte, qui) {
   $('journal').scrollTop = 1e6;
 }
 function majConv() { $('conv').setAttribute('aria-pressed', conversation); }
-function esc(t) { const d = document.createElement('div'); d.textContent = t == null ? '' : t; return d.innerHTML; }
 function liaison(ok, ms) { $('point').className = 'point ' + (ok ? 'ok' : 'ko'); $('liaison').textContent = ok ? 'Systèmes en ligne' : 'PC injoignable';
   if (ms != null) $('ping').textContent = ms + ' ms'; }
 
 async function chargerInfos() {
   const t0 = performance.now();
-  try {
-    const r = await fetch('/infos', { headers: entetes(), credentials: 'same-origin' });
-    if (!r.ok) throw new Error(r.status);
-    const d = await r.json(); liaison(true, Math.round(performance.now() - t0));
-    if (d.meteo) { const m = d.meteo, j = (m.jours || [])[0] || {};
-      $('mVille').textContent = m.ville || ''; $('mTemp').innerHTML = esc(m.temp) + '°<small>ress. ' + esc(m.ressenti) + '°</small>';
-      $('mCiel').textContent = m.ciel || ''; $('mDetail').textContent = `${j.min ?? '–'}° / ${j.max ?? '–'}° · vent ${m.vent ?? '–'} km/h`; }
-    else { $('mCiel').textContent = 'Non configurée'; }
-    const ag = d.agenda || []; $('aNb').textContent = ag.length || '';
-    $('aListe').innerHTML = ag.length ? ag.slice(0, 2).map(e => `<div class="ligne pale"><b>${esc(e.quand)}</b></div><div class="ligne">${esc(e.titre)}</div>`).join('') : '<div class="vide">Rien de prévu</div>';
-    if (d.courriels) { $('cGros').innerHTML = esc(d.courriels.nb) + '<small>non lus</small>'; $('cNb').textContent = d.courriels.importants ? '★ ' + d.courriels.importants : '';
-      $('cDe').textContent = d.courriels.dernier ? 'De ' + d.courriels.dernier : ''; }
-    else { $('cGros').innerHTML = '--<small>non lus</small>'; $('cDe').textContent = 'Non configurés'; }
-    const rp = d.rappels || []; $('rNb').textContent = rp.length || '';
-    $('rListe').innerHTML = rp.length ? rp.slice(0, 2).map(x => `<div class="ligne pale"><b>${esc(x.quand)}</b></div><div class="ligne">${esc(x.quoi)}</div>`).join('') : '<div class="vide">Aucun rappel</div>';
-    $('hTexte').textContent = d.hockey || 'Pas de match récent';
-    const nv = d.nouvelles || []; $('nHeure').textContent = d.heure || '';
-    $('nListe').innerHTML = nv.length ? nv.slice(0, 3).map(x => `<div class="ligne">› ${esc(x)}</div>`).join('') : '<div class="vide">—</div>';
-    $('cMeteo').classList.toggle('alerte', !!(d.alertes && d.alertes.length));
-    if (d.alertes && d.alertes.length) $('mCiel').textContent = '⚠ ' + d.alertes[0];
-  } catch (e) { liaison(false); }
+  try { await infosJarvis(entetes()); liaison(true, Math.round(performance.now() - t0)); } catch (e) { liaison(false); }
 }
 chargerInfos(); setInterval(chargerInfos, 5 * 60 * 1000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { garderEcranAllume(); chargerInfos(); } });
@@ -3555,7 +3503,7 @@ $('reacteur').onclick = async () => {
     ecouter();
   } catch (e) { bulle('Micro refusé : Réglages → Safari → Micro → Autoriser. (' + e.message + ')', 'erreur'); }
 };
-document.querySelectorAll('.carte[data-q]').forEach(c => c.onclick = () => { if (etat !== 'pense') demander(c.dataset.q); });
+brancherCartes(q => { if (etat !== 'pense') demander(q); });
 $('stop').onclick = arreter;
 $('conv').onclick = () => { conversation = !conversation; try { localStorage.setItem('jarvis-auto-conv', conversation ? 'oui' : 'non'); } catch (e) {} majConv(); };
 $('recap').onclick = async () => {
@@ -3567,6 +3515,178 @@ $('recap').onclick = async () => {
 majConv();
 </script></body></html>
 """
+
+# ---------------------------------------------------------------------------
+# Morceaux d'interface partagés par la page du PC et celle de l'auto :
+# cartes d'infos (météo, agenda…) et animations (ondes au toucher, apparitions, compteurs).
+# ---------------------------------------------------------------------------
+
+DYN_CSS = r"""
+  .grille { display:grid; grid-template-columns:1fr 1fr; gap:10px; width:100%; }
+  .carte { position:relative; background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:10px 12px 11px; cursor:pointer;
+           overflow:hidden; min-height:96px; text-align:left; user-select:none; -webkit-user-select:none;
+           background-image:linear-gradient(100deg, transparent 35%, #3fd8ff1f 50%, transparent 65%); background-size:250% 100%; background-position:150% 0; background-repeat:no-repeat; }
+  .carte .coin { position:absolute; width:10px; height:10px; border:0 solid var(--cyan); opacity:.85; transition:all .35s cubic-bezier(.2,.9,.3,1.3); pointer-events:none; }
+  .carte .coin.h { top:-1px; left:-1px; border-width:2px 0 0 2px; } .carte .coin.b { bottom:-1px; right:-1px; border-width:0 2px 2px 0; }
+  .carte:hover .coin, .carte.actif .coin { width:22px; height:22px; opacity:1; }
+  .carte.large { grid-column:1 / -1; min-height:0; }
+  .carte.alerte { border-color:#6a4a1c; } .carte.alerte .coin { border-color:var(--amber); }
+  .carte.alerte .titre span:first-child::after { content:" ⚠"; color:var(--amber); animation:clignote 1.2s steps(2) infinite; }
+  @keyframes clignote { 50% { opacity:0; } }
+  .carte.maj { animation:balaie 1.1s ease-out; }
+  @keyframes balaie { from { background-position:150% 0; } to { background-position:-60% 0; } }
+  .carte.entre { animation:entreCarte .7s cubic-bezier(.2,.9,.3,1.25) both; animation-delay:var(--d, 0s); }
+  @keyframes entreCarte { from { opacity:0; transform:translateY(22px) scale(.94); filter:blur(3px); } }
+  .carte.actif { border-color:var(--cyan); animation:actif 1.1s ease-in-out infinite; }
+  @keyframes actif { 50% { box-shadow:0 0 26px #3fd8ff55, inset 0 0 22px #3fd8ff26; } }
+  .titre { font-size:9.5px; letter-spacing:.24em; color:var(--muted); text-transform:uppercase; display:flex; justify-content:space-between; }
+  .titre span:last-child { color:var(--cyan); letter-spacing:.1em; }
+  .gros { font-size:30px; font-weight:300; color:var(--white); line-height:1.1; margin-top:4px; font-variant-numeric:tabular-nums; }
+  .gros small { font-size:14px; color:var(--muted); margin-left:4px; }
+  .ligne { font-size:13px; margin-top:3px; color:var(--text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .ligne.pale { color:var(--muted); font-size:12px; margin-top:6px; }
+  .ligne b { color:var(--cyan); font-weight:500; }
+  .ligne.glisse { animation:glisse .5s ease-out both; animation-delay:var(--d, 0s); }
+  @keyframes glisse { from { opacity:0; transform:translateX(-12px); } }
+  .vide { color:var(--muted); font-size:12px; margin-top:6px; }
+  .squelette { height:10px; margin-top:9px; border-radius:3px; background:linear-gradient(90deg, #0e2a3a 25%, #1a4a63 50%, #0e2a3a 75%);
+               background-size:200% 100%; animation:squelette 1.2s linear infinite; }
+  .squelette.court { width:60%; }
+  @keyframes squelette { to { background-position:-200% 0; } }
+
+  /* Toucher : le bouton s'enfonce, rebondit et lance une onde de lumière */
+  .dyn { position:relative; overflow:hidden; transition:transform .18s cubic-bezier(.3,1.8,.5,1), box-shadow .3s, border-color .3s, color .3s; }
+  .dyn.presse { transform:scale(.94); }
+  .dyn.frappe { animation:frappe .5s ease-out; }
+  @keyframes frappe { 0% { box-shadow:0 0 0 0 #3fd8ffaa; } 35% { box-shadow:0 0 24px 3px #3fd8ff66, inset 0 0 18px #3fd8ff40; } 100% { box-shadow:0 0 0 0 transparent; } }
+  .onde { position:absolute; width:14px; height:14px; margin:-7px 0 0 -7px; border-radius:50%; pointer-events:none; z-index:2;
+          background:radial-gradient(circle, #e9fdffdd 0%, #3fd8ff77 45%, transparent 70%); animation:onde .7s cubic-bezier(.1,.6,.3,1) forwards; }
+  @keyframes onde { to { transform:scale(30); opacity:0; } }
+  .choc { position:absolute; left:50%; top:50%; width:40%; aspect-ratio:1; margin-left:-20%; transform:translateY(-50%) scale(.6); border-radius:50%;
+          border:2px solid var(--cyan); pointer-events:none; animation:choc .8s cubic-bezier(.1,.7,.3,1) forwards; box-shadow:0 0 18px #3fd8ff88, inset 0 0 18px #3fd8ff55; }
+  .choc.deux { animation-delay:.12s; opacity:0; }
+  @keyframes choc { 0% { opacity:1; } to { transform:translateY(-50%) scale(2.6); opacity:0; } }
+  #balayage { position:fixed; left:0; right:0; top:-12vh; height:12vh; pointer-events:none; z-index:50; opacity:0;
+              background:linear-gradient(180deg, transparent, #3fd8ff22 70%, #bff4ff66 98%, transparent); }
+  #balayage.go { animation:scan .9s cubic-bezier(.4,0,.2,1); }
+  @keyframes scan { 0% { opacity:1; top:-12vh; } to { opacity:0; top:100vh; } }
+  .curseur::after { content:"▌"; margin-left:2px; animation:clignote .8s steps(2) infinite; }
+  @media (prefers-reduced-motion: reduce) { .carte, .dyn, .onde, .choc, #balayage, .ligne.glisse { animation:none !important; transition:none !important; } }
+"""
+
+CARTES_HTML = r"""
+<div id="balayage"></div>
+<div class="grille" id="grille">
+  <div class="carte dyn" id="cMeteo" data-q="Quelle météo pour aujourd'hui et demain ?">
+    <div class="titre"><span>Météo</span><span id="mVille"></span></div>
+    <div class="gros" id="mTemp"><div class="squelette"></div></div>
+    <div class="ligne" id="mCiel"><div class="squelette court"></div></div>
+    <div class="ligne pale" id="mDetail"></div>
+  </div>
+  <div class="carte dyn" id="cAgenda" data-q="Qu'est-ce que j'ai à mon agenda aujourd'hui et demain ?">
+    <div class="titre"><span>Agenda</span><span id="aNb"></span></div>
+    <div id="aListe"><div class="squelette"></div><div class="squelette court"></div></div>
+  </div>
+  <div class="carte dyn" id="cCourriels" data-q="Lis-moi mes courriels importants.">
+    <div class="titre"><span>Courriels</span><span id="cNb"></span></div>
+    <div class="gros" id="cGros"><div class="squelette"></div></div>
+    <div class="ligne pale" id="cDe"></div>
+  </div>
+  <div class="carte dyn" id="cRappels" data-q="Quels sont mes rappels ?">
+    <div class="titre"><span>Rappels</span><span id="rNb"></span></div>
+    <div id="rListe"><div class="squelette"></div><div class="squelette court"></div></div>
+  </div>
+  <div class="carte dyn large" id="cHockey" data-q="C'est quoi le résultat du Canadien ?">
+    <div class="titre"><span>Canadiens</span><span>NHL</span></div>
+    <div class="ligne" id="hTexte"><div class="squelette"></div></div>
+  </div>
+  <div class="carte dyn large" id="cNouvelles" data-q="Quelles sont les nouvelles ?">
+    <div class="titre"><span>Nouvelles</span><span id="nHeure"></span></div>
+    <div id="nListe"><div class="squelette"></div><div class="squelette court"></div></div>
+  </div>
+</div>
+"""
+
+CARTES_JS = r"""
+/* ===== Cartes d'infos et animations (partagé PC / auto) ===== */
+function esc(t) { const d = document.createElement('div'); d.textContent = t == null ? '' : t; return d.innerHTML; }
+document.querySelectorAll('.carte').forEach(c => c.insertAdjacentHTML('afterbegin', '<i class="coin h"></i><i class="coin b"></i>'));
+// Toucher : enfoncement, rebond et onde de lumière à l'endroit du doigt
+document.addEventListener('pointerdown', e => {
+  const el = e.target.closest('.dyn'); if (!el) return;
+  const r = el.getBoundingClientRect(), o = document.createElement('span'); o.className = 'onde';
+  o.style.left = (e.clientX - r.left) + 'px'; o.style.top = (e.clientY - r.top) + 'px';
+  el.appendChild(o); setTimeout(() => o.remove(), 750);
+  el.classList.add('presse'); el.classList.remove('frappe'); void el.offsetWidth; el.classList.add('frappe');
+}, { passive: true });
+['pointerup', 'pointercancel', 'pointerleave'].forEach(t => document.addEventListener(t, () =>
+  document.querySelectorAll('.dyn.presse').forEach(el => el.classList.remove('presse')), { passive: true }));
+// Réacteur : onde de choc
+function choc() { const r = document.getElementById('reacteur'); if (!r) return;
+  for (const k of ['', ' deux']) { const c = document.createElement('span'); c.className = 'choc' + k; r.appendChild(c); setTimeout(() => c.remove(), 1000); } }
+document.getElementById('reacteur')?.addEventListener('pointerdown', choc, { passive: true });
+function balayer() { const b = document.getElementById('balayage'); if (!b) return; b.classList.remove('go'); void b.offsetWidth; b.classList.add('go'); }
+// Statut tapé lettre par lettre
+function taper(el, texte) {
+  if (!el || el._texte === texte) return; el._texte = texte; clearInterval(el._t); let i = 0;
+  el.textContent = ''; el.classList.add('curseur');
+  el._t = setInterval(() => { el.textContent = texte.slice(0, ++i); if (i >= texte.length) { clearInterval(el._t); el.classList.remove('curseur'); } }, 24);
+}
+// Chiffres qui défilent jusqu'à leur valeur
+function compter(el, fin, apres) {
+  const n = Number(fin); if (!el) return; if (!isFinite(n)) { el.innerHTML = esc(fin) + (apres || ''); return; }
+  const depart = Number(el.dataset.val ?? 0), t0 = performance.now(), duree = 900; el.dataset.val = n;
+  (function pas(t) { const p = Math.min(1, (t - t0) / duree), e = 1 - Math.pow(1 - p, 3);
+    el.innerHTML = Math.round(depart + (n - depart) * e) + (apres || ''); if (p < 1) requestAnimationFrame(pas); })(t0);
+}
+let premiereFois = true, carteEnCours = null;
+function carteActive(c) { finCarte(); carteEnCours = c; c.classList.add('actif'); }
+function finCarte() { if (carteEnCours) carteEnCours.classList.remove('actif'); carteEnCours = null; }
+function lignes(el, items, rendu, vide) {
+  el.innerHTML = items.length ? items.map((x, k) => rendu(x).replace(/class="ligne/g, `style="--d:${k * 0.08}s" class="ligne glisse`)).join('') : `<div class="vide">${vide}</div>`;
+}
+function remplirCartes(d) {
+  const $c = id => document.getElementById(id);
+  if (d.meteo) { const m = d.meteo, j = (m.jours || [])[0] || {};
+    $c('mVille').textContent = m.ville || ''; compter($c('mTemp'), m.temp, '°<small>ress. ' + esc(m.ressenti) + '°</small>');
+    $c('mCiel').textContent = (d.alertes && d.alertes.length) ? d.alertes[0] : (m.ciel || '');
+    $c('mDetail').textContent = `${j.min ?? '–'}° / ${j.max ?? '–'}° · vent ${m.vent ?? '–'} km/h`; }
+  else { $c('mTemp').innerHTML = '--°'; $c('mCiel').textContent = 'Non configurée'; }
+  $c('cMeteo').classList.toggle('alerte', !!(d.alertes && d.alertes.length));
+  const ag = d.agenda || []; $c('aNb').textContent = ag.length || '';
+  lignes($c('aListe'), ag.slice(0, 2), e => `<div class="ligne pale"><b>${esc(e.quand)}</b></div><div class="ligne">${esc(e.titre)}</div>`, 'Rien de prévu');
+  if (d.courriels) { compter($c('cGros'), d.courriels.nb, '<small>non lus</small>');
+    $c('cNb').textContent = d.courriels.importants ? '★ ' + d.courriels.importants : ''; $c('cDe').textContent = d.courriels.dernier ? 'De ' + d.courriels.dernier : ''; }
+  else { $c('cGros').innerHTML = '--<small>non lus</small>'; $c('cDe').textContent = 'Non configurés'; }
+  const rp = d.rappels || []; $c('rNb').textContent = rp.length || '';
+  lignes($c('rListe'), rp.slice(0, 2), x => `<div class="ligne pale"><b>${esc(x.quand)}</b></div><div class="ligne">${esc(x.quoi)}</div>`, 'Aucun rappel');
+  $c('hTexte').textContent = d.hockey || 'Pas de match récent';
+  $c('nHeure').textContent = d.heure || '';
+  lignes($c('nListe'), (d.nouvelles || []).slice(0, 3), x => `<div class="ligne">› ${esc(x)}</div>`, '—');
+  document.querySelectorAll('.carte').forEach((c, k) => {
+    if (premiereFois) { c.style.setProperty('--d', (k * 0.09) + 's'); c.classList.add('entre'); setTimeout(() => c.classList.remove('entre'), 1400); }
+    else { c.classList.remove('maj'); void c.offsetWidth; c.classList.add('maj'); }
+  });
+  premiereFois = false;
+}
+async function infosJarvis(entetes) {
+  const r = await fetch('/infos', { headers: entetes || {}, credentials: 'same-origin' });
+  if (!r.ok) throw new Error(r.status);
+  const d = await r.json(); remplirCartes(d); return d;
+}
+function brancherCartes(quandTouchee) {
+  document.querySelectorAll('.carte[data-q]').forEach(c => c.addEventListener('click', () => { carteActive(c); quandTouchee(c.dataset.q, c); }));
+}
+"""
+
+
+def _avec_partage(page: str) -> str:
+    return page.replace("/*DYN_CSS*/", DYN_CSS).replace("<!--CARTES-->", CARTES_HTML).replace("/*CARTES_JS*/", CARTES_JS)
+
+
+PAGE = _avec_partage(PAGE)
+PAGE_AUTO = _avec_partage(PAGE_AUTO)
+
 
 
 def cle_auto_valide(request) -> bool:
