@@ -1967,45 +1967,80 @@ async def llm(messages: list[dict]) -> str:
         return clean(r.json().get("message", {}).get("content", "") or "")
 
 
+_cache_contexte: dict = {}
+
+
+async def _avec_cache(cle: str, duree: int, fn, *args):
+    """Garde un résultat quelques minutes : la 2e question sur la météo ou l'agenda répond tout de suite."""
+    t, val = _cache_contexte.get(cle, (0, None))
+    if val is not None and time.time() - t < duree:
+        return val
+    val = await asyncio.to_thread(fn, *args)
+    _cache_contexte[cle] = (time.time(), val)
+    return val
+
+
 async def gather_context(question: str, s: dict) -> str:
-    parts = []
+    """Va chercher ce qui est utile à la question. Tout est lancé en même temps (plus rapide)."""
+
+    async def agenda():
+        try:
+            return "AGENDA (7 prochains jours) :\n" + events_text(await _avec_cache("agenda", 120, fetch_events, s, 7))
+        except Exception as exc:  # noqa: BLE001
+            return f"AGENDA : impossible de le lire ({exc})."
+
+    async def meteo():
+        try:
+            return await _avec_cache("meteo", 600, weather_text, s)
+        except Exception as exc:  # noqa: BLE001
+            return f"MÉTÉO : impossible de la lire ({exc})."
+
+    async def nouvelles():
+        try:
+            titres = await _avec_cache("nouvelles", 600, fetch_news, s, 8)
+            return "NOUVELLES DU JOUR (titres) :\n" + "\n".join(f"- {t}" for t in titres)
+        except Exception as exc:  # noqa: BLE001
+            return f"NOUVELLES : impossibles à lire ({exc})."
+
+    async def hockey():
+        try:
+            return "CANADIENS DE MONTRÉAL : " + nhl_texte(await _avec_cache("hockey", 120, nhl_info, s.get("equipe", "MTL")))
+        except Exception as exc:  # noqa: BLE001
+            return f"HOCKEY : résultats indisponibles ({exc})."
+
+    async def les_listes():
+        return "LISTES : " + ("; ".join(f"{n} : {', '.join(v) or 'vide'}" for n, v in listes().items()) or "aucune")
+
+    async def internet():
+        try:
+            return (f"RÉSULTATS DE RECHERCHE INTERNET pour « {question} » :\n"
+                    + await asyncio.to_thread(web_search, question))
+        except Exception as exc:  # noqa: BLE001
+            return f"INTERNET : recherche impossible ({exc})."
+
+    async def courriels():
+        try:
+            mails = await _avec_cache("courriels", 60, fetch_emails, s, 8)
+            return "DERNIERS COURRIELS (du plus récent au plus ancien) :\n" + emails_text(mails)
+        except Exception as exc:  # noqa: BLE001
+            return f"COURRIELS : impossible de les lire ({exc})."
+
+    taches = []
     if s.get("ics_url") and MOTS_AGENDA.search(question):
-        try:
-            evs = await asyncio.to_thread(fetch_events, s, 7)
-            parts.append("AGENDA (7 prochains jours) :\n" + events_text(evs))
-        except Exception as exc:  # noqa: BLE001
-            parts.append(f"AGENDA : impossible de le lire ({exc}).")
+        taches.append(agenda())
     if s.get("lat") and MOTS_METEO.search(question):
-        try:
-            parts.append(await asyncio.to_thread(weather_text, s))
-        except Exception as exc:  # noqa: BLE001
-            parts.append(f"MÉTÉO : impossible de la lire ({exc}).")
+        taches.append(meteo())
     if s.get("news_url") and MOTS_NOUVELLES.search(question):
-        try:
-            titres = await asyncio.to_thread(fetch_news, s, 8)
-            parts.append("NOUVELLES DU JOUR (titres) :\n" + "\n".join(f"- {t}" for t in titres))
-        except Exception as exc:  # noqa: BLE001
-            parts.append(f"NOUVELLES : impossibles à lire ({exc}).")
+        taches.append(nouvelles())
     if MOTS_HOCKEY.search(question) and s.get("equipe", "MTL"):
-        try:
-            parts.append("CANADIENS DE MONTRÉAL : " + nhl_texte(await asyncio.to_thread(nhl_info, s.get("equipe", "MTL"))))
-        except Exception as exc:  # noqa: BLE001
-            parts.append(f"HOCKEY : résultats indisponibles ({exc}).")
+        taches.append(hockey())
     if re.search(r"\bliste|épicerie|epicerie|tâches|taches", question, re.I):
-        parts.append("LISTES : " + "; ".join(f"{n} : {', '.join(v) or 'vide'}" for n, v in listes().items()) or "aucune")
+        taches.append(les_listes())
     if MOTS_WEB.search(question) and not MOTS_HOCKEY.search(question):
-        try:
-            parts.append(f"RÉSULTATS DE RECHERCHE INTERNET pour « {question} » :\n"
-                         + await asyncio.to_thread(web_search, question))
-        except Exception as exc:  # noqa: BLE001
-            parts.append(f"INTERNET : recherche impossible ({exc}).")
+        taches.append(internet())
     if s.get("email") and MOTS_COURRIEL.search(question):
-        try:
-            mails = await asyncio.to_thread(fetch_emails, s, 8)
-            parts.append("DERNIERS COURRIELS (du plus récent au plus ancien) :\n" + emails_text(mails))
-        except Exception as exc:  # noqa: BLE001
-            parts.append(f"COURRIELS : impossible de les lire ({exc}).")
-    return "\n\n".join(parts)
+        taches.append(courriels())
+    return "\n\n".join(await asyncio.gather(*taches)) if taches else ""
 
 
 async def _messages_pour(chat_id: int, question: str) -> list[dict]:
@@ -2064,17 +2099,32 @@ async def llm_stream(messages: list[dict]):
 FIN_PHRASE = re.compile(r"(?<=[.!?…:;])\s+(?=[A-ZÀ-Ý«\"0-9])|\n+")
 
 
+VIRGULE = re.compile(r"(?<=[,;:])\s+")
+
+
 async def phrases(flux):
-    """Regroupe un flux de texte en phrases (dès qu'une phrase est complète, on la donne)."""
+    """Regroupe un flux de texte en phrases (dès qu'une phrase est complète, on la donne).
+    La toute première peut être coupée à une virgule, pour que Jarvis commence à parler plus vite."""
     tampon = ""
+    premiere = True
     async for morceau in flux:
         tampon += morceau
+        if premiere and len(tampon) > 70 and not FIN_PHRASE.search(tampon):
+            m = None
+            for m in VIRGULE.finditer(tampon):
+                if m.start() >= 25:
+                    break
+            if m and m.start() >= 25 and clean(tampon[:m.start()]):
+                premiere = False
+                yield clean(tampon[:m.start()])
+                tampon = tampon[m.end():]
         while True:
             m = FIN_PHRASE.search(tampon)
             if not m or m.start() < 12:
                 break
             phrase, tampon = tampon[:m.start()], tampon[m.end():]
             if clean(phrase):
+                premiere = False
                 yield clean(phrase)
     if clean(tampon):
         yield clean(tampon)
@@ -2142,8 +2192,9 @@ def whisper():
     return _whisper
 
 
-def transcribe(path: str) -> str:
-    segments, _ = whisper().transcribe(path, language="fr", beam_size=1 if _whisper_info["appareil"] == "processeur" else 5,
+def transcribe(path: str, rapide: bool = False) -> str:
+    segments, _ = whisper().transcribe(path, language="fr",
+                                       beam_size=1 if rapide or _whisper_info["appareil"] == "processeur" else 5,
                                        vad_filter=True)
     return " ".join(seg.text.strip() for seg in segments).strip()
 
@@ -3230,6 +3281,7 @@ PAGE_AUTO = r"""<!doctype html>
 
   #statut { text-align:center; color:var(--cyan); letter-spacing:.32em; font-size:12px; text-transform:uppercase; min-height:1.3em; margin-top:-4px; }
   body.pense #statut { color:var(--amber); } body.erreur #statut { color:var(--red); }
+  #chrono { text-align:center; font-size:10px; letter-spacing:.08em; color:#4f7b8f; min-height:1.2em; margin-top:-6px; }
   #transcription { text-align:center; color:var(--muted); font-size:14px; min-height:1.3em; padding:0 10px; }
 
 /*DYN_CSS*/
@@ -3263,6 +3315,7 @@ PAGE_AUTO = r"""<!doctype html>
 </div>
 <div id="statut">Touchez le réacteur</div>
 <div id="transcription"></div>
+<div id="chrono" class="mono"></div>
 
 <!--CARTES-->
 
@@ -3435,6 +3488,8 @@ async function lireFlux(r, monJeton) {
         const ligne = tampon.slice(0, i).trim(); tampon = tampon.slice(i + 1);
         if (!ligne || monJeton !== jeton) continue;
         const d = JSON.parse(ligne);
+        if (d.t === 'fin' && d.temps) { const t = d.temps, f = x => x == null ? '–' : String(x).replace('.', ',');
+          $('chrono').textContent = `Compréhension ${f(t.ecoute)} s · IA ${f(t.ia)} s · Voix ${f(t.voix)} s`; }
         if (d.t === 'question') { question = d.v; if (question) { bulle(question, 'moi'); $('transcription').textContent = '« ' + question + ' »'; } }
         else if (d.t === 'phrase') {
           texte += (texte ? ' ' : '') + d.texte;
@@ -4058,7 +4113,7 @@ def build_web_app():
                 print(f"Récap sur les haut-parleurs impossible : {exc}", flush=True)
         return web.json_response({"reponse": texte, "audio": await tts_base64(texte)})
 
-    async def reponse_flux(request, question: str):
+    async def reponse_flux(request, question: str, t_ecoute: float = 0.0):
         """Réponse envoyée phrase par phrase (texte + voix) dès qu'elle est prête : le téléphone
         commence à parler pendant que l'IA écrit encore la suite."""
         resp = web.StreamResponse(headers={"Content-Type": "application/x-ndjson", "Cache-Control": "no-store",
@@ -4069,6 +4124,8 @@ def build_web_app():
             await resp.write((json.dumps(d, ensure_ascii=False) + "\n").encode())
 
         await envoyer({"t": "question", "v": question})
+        t0 = time.perf_counter()
+        temps = {"ecoute": round(t_ecoute, 1)}
 
         async def une_phrase(t: str):
             yield t
@@ -4086,6 +4143,7 @@ def build_web_app():
         async def producteur():
             try:
                 async for ph in source:
+                    temps.setdefault("ia", round(time.perf_counter() - t0, 1))
                     # La voix de chaque phrase est fabriquée tout de suite, en parallèle.
                     voix.put_nowait((ph, asyncio.create_task(tts_base64(ph))))
             except Exception as exc:  # noqa: BLE001
@@ -4097,8 +4155,14 @@ def build_web_app():
         try:
             while (item := await voix.get()) is not None:
                 ph, tache = item
-                await envoyer({"t": "phrase", "texte": ph, "audio": await tache})
-            await envoyer({"t": "fin"})
+                audio = await tache
+                if "voix" not in temps:
+                    temps["voix"] = round(time.perf_counter() - t0 - temps.get("ia", 0), 1)
+                    temps["total"] = round(temps["ecoute"] + time.perf_counter() - t0, 1)
+                await envoyer({"t": "phrase", "texte": ph, "audio": audio})
+            await envoyer({"t": "fin", "temps": temps})
+            print(f"⏱️ Auto — compréhension {temps['ecoute']} s, IA {temps.get('ia', '?')} s, "
+                  f"voix {temps.get('voix', '?')} s → parle après {temps.get('total', '?')} s", flush=True)
         except (ConnectionResetError, asyncio.CancelledError):
             prod.cancel()  # le téléphone a coupé (« silence ») : on arrête la réponse
             raise
@@ -4110,14 +4174,15 @@ def build_web_app():
     async def parler_flux(request):
         data = await request.read()
         question = ""
+        t1 = time.perf_counter()
         if len(data) >= 2000:
             ct = request.content_type
             ext = ".ogg" if "ogg" in ct else ".m4a" if ("mp4" in ct or "aac" in ct or "m4a" in ct) else ".webm"
             with tempfile.TemporaryDirectory() as tmp:
                 path = os.path.join(tmp, "micro" + ext)
                 Path(path).write_bytes(data)
-                question = await asyncio.to_thread(transcribe, path)
-        return await reponse_flux(request, question)
+                question = await asyncio.to_thread(transcribe, path, True)
+        return await reponse_flux(request, question, time.perf_counter() - t1)
 
     async def ecrire_flux(request):
         body = await request.json()
