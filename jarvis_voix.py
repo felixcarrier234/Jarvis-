@@ -3458,46 +3458,77 @@ function ecouter(suivi = false) {
   enreg.onstop = envoyerAudio;
   enreg.start(250);
   changeEtat(suivi ? 'suivi' : 'ecoute'); if (!suivi) bip();
-  // Bruit de fond mesuré au début (moteur, route), puis fin de phrase après 1,3 s de silence.
+  // Bruit de fond mesuré au début (moteur, route), puis fin de phrase après 0,9 s de silence.
   let fond = 0, n = 0, parle = false, dernierSon = 0; const debut = Date.now();
   minuterie = setInterval(() => {
     const v = niveau(), t = Date.now() - debut; niveauMicro = v;
     if (t < 400) { fond = (fond * n + v) / (++n); return; }
     const seuil = Math.max(0.02, fond * 2.5);
     if (v > seuil) { parle = true; dernierSon = Date.now(); }
-    if ((parle && Date.now() - dernierSon > 1300) || t > 20000 || (!parle && t > (suivi ? 6000 : 8000))) {
+    if ((parle && Date.now() - dernierSon > 900) || t > 20000 || (!parle && t > (suivi ? 6000 : 8000))) {
       clearInterval(minuterie); niveauMicro = 0; enreg._parle = parle; enreg.stop();
     }
   }, 60);
 }
-async function traiterReponse(r) {
+let jeton = 0;   // change à chaque nouvelle question ou « silence » : les vieilles réponses s'arrêtent
+async function lireFlux(r, monJeton) {
   if (r.status === 403) throw new Error('accès refusé : rouvrez le lien complet avec la clé');
-  const d = await r.json();
-  if (d.question) { bulle(d.question, 'moi'); $('transcription').textContent = '« ' + d.question + ' »'; }
-  bulle(d.reponse || '…', 'jarvis'); $('compteur').textContent = ++echanges;
-  liaison(true);
-  await dire(d.reponse, d.audio);
-  return d;
+  if (!r.ok || !r.body) throw new Error('erreur ' + r.status);
+  const lecteurFlux = r.body.getReader(), dec = new TextDecoder();
+  const file = []; let fini = false, tampon = '', question = '', bulleJ = null, texte = '', reveil = null;
+  // Lecture des phrases en arrière-plan pendant que les premières sont dites.
+  const lecture = (async () => {
+    while (true) {
+      const { value, done } = await lecteurFlux.read();
+      if (done) break;
+      tampon += dec.decode(value, { stream: true });
+      let i;
+      while ((i = tampon.indexOf('\n')) >= 0) {
+        const ligne = tampon.slice(0, i).trim(); tampon = tampon.slice(i + 1);
+        if (!ligne || monJeton !== jeton) continue;
+        const d = JSON.parse(ligne);
+        if (d.t === 'question') { question = d.v; if (question) { bulle(question, 'moi'); $('transcription').textContent = '« ' + question + ' »'; } }
+        else if (d.t === 'phrase') {
+          texte += (texte ? ' ' : '') + d.texte;
+          if (!bulleJ) { bulle(d.texte, 'jarvis'); bulleJ = $('journal').lastChild; } else bulleJ.lastChild.textContent = texte;
+          $('journal').scrollTop = 1e6; file.push(d);
+        }
+        if (reveil) { reveil(); reveil = null; }
+      }
+    }
+    fini = true; if (reveil) { reveil(); reveil = null; }
+  })();
+  while (monJeton === jeton) {
+    if (!file.length) { if (fini) break; await new Promise(ok => reveil = ok); continue; }
+    if (etat !== 'parle') changeEtat('parle');
+    const d = file.shift(); await dire(d.texte, d.audio, true);
+  }
+  await lecture.catch(() => {});
+  if (monJeton === jeton) { $('compteur').textContent = ++echanges; liaison(true); }
+  return { question };
 }
 async function envoyerAudio() {
   if (!(enreg && enreg._parle)) { changeEtat('repos'); return; }
+  const monJeton = ++jeton;
   changeEtat('pense'); bip(660, 0.08);
   const blob = new Blob(morceaux, { type: enreg.mimeType || 'audio/mp4' });
   try {
-    const d = await traiterReponse(await fetch('/parler', { method: 'POST', headers: entetes({ 'Content-Type': blob.type }), body: blob, credentials: 'same-origin' }));
+    const d = await lireFlux(await fetch('/parler-flux', { method: 'POST', headers: entetes({ 'Content-Type': blob.type }), body: blob, credentials: 'same-origin' }), monJeton);
+    if (monJeton !== jeton) return;
     if (conversation && d.question) ecouter(true); else changeEtat('repos');
     if (d.question) setTimeout(chargerInfos, 1500);
-  } catch (e) { echec(e); }
+  } catch (e) { if (monJeton === jeton) echec(e); }
 }
 async function demander(texte) {
-  try { await preparer(false); arreterSon(); changeEtat('pense'); bulle(texte, 'moi');
-    await traiterReponse(await fetch('/ecrire', { method: 'POST', headers: entetes({ 'Content-Type': 'application/json' }), body: JSON.stringify({ texte }), credentials: 'same-origin' }));
-    changeEtat('repos');
-  } catch (e) { echec(e); }
+  const monJeton = ++jeton;
+  try { await preparer(false); arreterSon(); changeEtat('pense');
+    await lireFlux(await fetch('/ecrire-flux', { method: 'POST', headers: entetes({ 'Content-Type': 'application/json' }), body: JSON.stringify({ texte }), credentials: 'same-origin' }), monJeton);
+    if (monJeton === jeton) changeEtat('repos');
+  } catch (e) { if (monJeton === jeton) echec(e); }
 }
 function echec(e) { bulle('Jarvis ne répond pas (' + e.message + '). Le PC est-il allumé ?', 'erreur'); liaison(false); changeEtat('erreur'); setTimeout(() => etat === 'erreur' && changeEtat('repos'), 4000); }
-function dire(texte, audio) {
-  changeEtat('parle');
+function dire(texte, audio, garderEtat) {
+  if (!garderEtat) changeEtat('parle');
   return new Promise(fin => {
     if (audio) {
       lecteur.onended = lecteur.onerror = () => fin();
@@ -3511,14 +3542,14 @@ function dire(texte, audio) {
 }
 function arreterSon() { lecteur.pause(); try { speechSynthesis.cancel(); } catch (e) {} if (lecteur.onended) lecteur.onended(); }
 function arreter() {
-  clearInterval(minuterie); niveauMicro = 0;
+  jeton++; clearInterval(minuterie); niveauMicro = 0;
   if (enreg && enreg.state === 'recording') { enreg._parle = false; enreg.stop(); }
   arreterSon(); changeEtat('repos');
 }
 $('reacteur').onclick = async () => {
   try {
     await preparer();
-    if (etat === 'parle') { arreterSon(); return; }
+    if (etat === 'parle') { arreter(); return; }
     if (etat === 'ecoute' || etat === 'suivi') { arreter(); return; }
     if (etat === 'pense') return;
     ecouter();
@@ -3833,7 +3864,7 @@ def build_web_app():
     from aiohttp import web
 
     allowed_hosts = {f"localhost:{WEB_PORT}", f"127.0.0.1:{WEB_PORT}", f"[::1]:{WEB_PORT}"}
-    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos"}
+    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux"}
 
     @web.middleware
     async def securite(request, handler):
@@ -3907,10 +3938,89 @@ def build_web_app():
                 print(f"Récap sur les haut-parleurs impossible : {exc}", flush=True)
         return web.json_response({"reponse": texte, "audio": await tts_base64(texte)})
 
+    async def reponse_flux(request, question: str):
+        """Réponse envoyée phrase par phrase (texte + voix) dès qu'elle est prête : le téléphone
+        commence à parler pendant que l'IA écrit encore la suite."""
+        resp = web.StreamResponse(headers={"Content-Type": "application/x-ndjson", "Cache-Control": "no-store",
+                                           "X-Accel-Buffering": "no"})
+        await resp.prepare(request)
+
+        async def envoyer(d: dict) -> None:
+            await resp.write((json.dumps(d, ensure_ascii=False) + "\n").encode())
+
+        await envoyer({"t": "question", "v": question})
+
+        async def une_phrase(t: str):
+            yield t
+
+        if not question:
+            source = une_phrase("Je n'ai pas compris, tu peux répéter ?")
+        else:
+            try:
+                r = await intention(question)
+                source = une_phrase(r) if r is not None else ask_jarvis_stream(conversation_id(), question)
+            except Exception as exc:  # noqa: BLE001
+                source = une_phrase(f"L'IA ne répond pas ({exc}). Est-ce qu'Ollama tourne ?")
+        voix: asyncio.Queue = asyncio.Queue()
+
+        async def producteur():
+            try:
+                async for ph in source:
+                    # La voix de chaque phrase est fabriquée tout de suite, en parallèle.
+                    voix.put_nowait((ph, asyncio.create_task(tts_base64(ph))))
+            except Exception as exc:  # noqa: BLE001
+                msg = f"L'IA ne répond pas ({exc})."
+                voix.put_nowait((msg, asyncio.create_task(tts_base64(msg))))
+            voix.put_nowait(None)
+
+        prod = asyncio.create_task(producteur())
+        try:
+            while (item := await voix.get()) is not None:
+                ph, tache = item
+                await envoyer({"t": "phrase", "texte": ph, "audio": await tache})
+            await envoyer({"t": "fin"})
+        except (ConnectionResetError, asyncio.CancelledError):
+            prod.cancel()  # le téléphone a coupé (« silence ») : on arrête la réponse
+            raise
+        finally:
+            await asyncio.gather(prod, return_exceptions=True)
+        await resp.write_eof()
+        return resp
+
+    async def parler_flux(request):
+        data = await request.read()
+        question = ""
+        if len(data) >= 2000:
+            ct = request.content_type
+            ext = ".ogg" if "ogg" in ct else ".m4a" if ("mp4" in ct or "aac" in ct or "m4a" in ct) else ".webm"
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "micro" + ext)
+                Path(path).write_bytes(data)
+                question = await asyncio.to_thread(transcribe, path)
+        return await reponse_flux(request, question)
+
+    async def ecrire_flux(request):
+        body = await request.json()
+        return await reponse_flux(request, str(body.get("texte", "")).strip()[:2000])
+
+    async def prechauffer_auto():
+        """La page de l'auto vient de s'ouvrir : on charge l'IA et la reconnaissance vocale tout de suite,
+        pour que la première question n'attende pas le chargement."""
+        try:
+            if _jeu["actif"] or ia_en_pause():
+                return
+            await asyncio.to_thread(whisper)
+            async with httpx.AsyncClient(timeout=120) as client:
+                await client.post(f"{OLLAMA}/api/generate",
+                                  json={"model": await pick_model(client), "keep_alive": garder_ia()})
+        except Exception as exc:  # noqa: BLE001
+            print(f"Préchauffage (auto) : {exc}", flush=True)
+
     cache_infos: dict = {}
 
     async def infos(request):
         """Tableau de bord de la page de l'auto (gardé 5 min)."""
+        asyncio.create_task(prechauffer_auto())
         if not (cache_infos.get("o") and time.time() - cache_infos.get("t", 0) < 300):
             try:
                 cache_infos["o"] = await collect_overview(load_settings())
@@ -3956,7 +4066,8 @@ def build_web_app():
         return ws
 
     app.add_routes([web.get("/", index), web.get("/auto", page_auto), web.post("/parler", parler), web.post("/ecrire", ecrire),
-                    web.post("/recap", recap), web.get("/infos", infos), web.post("/stop", stop), web.get("/ws", ws_handler)])
+                    web.post("/recap", recap), web.get("/infos", infos),
+                    web.post("/parler-flux", parler_flux), web.post("/ecrire-flux", ecrire_flux), web.post("/stop", stop), web.get("/ws", ws_handler)])
     return app
 
 
