@@ -4137,7 +4137,7 @@ def build_web_app():
     from aiohttp import web
 
     allowed_hosts = {f"localhost:{WEB_PORT}", f"127.0.0.1:{WEB_PORT}", f"[::1]:{WEB_PORT}"}
-    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux"}
+    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine"}
 
     @web.middleware
     async def securite(request, handler):
@@ -4152,6 +4152,15 @@ def build_web_app():
         if request.method == "POST" and request.headers.get("X-Jarvis") != "1":
             return web.Response(status=403, text="Accès refusé")
         return await handler(request)
+
+    async def routine_texte_tel(request):
+        """Pour le raccourci « Routine Jarvis » de l'iPhone : le récap du matin en texte simple,
+        que l'iPhone lit à voix haute (Énoncer le texte)."""
+        try:
+            texte = await recap_text(await collect_overview(load_settings()), matin=True)
+        except Exception as exc:  # noqa: BLE001
+            texte = f"Bonjour ! Je n'ai pas pu préparer le récap ({exc})."
+        return web.Response(text=clean(texte), content_type="text/plain", charset="utf-8")
 
     async def page_auto(request):
         # La clé reste dans le lien : l'icône sur l'écran d'accueil de l'iPhone la garde avec elle.
@@ -4349,7 +4358,7 @@ def build_web_app():
         return ws
 
     app.add_routes([web.get("/", index), web.get("/auto", page_auto), web.post("/parler", parler), web.post("/ecrire", ecrire),
-                    web.post("/recap", recap), web.get("/infos", infos),
+                    web.post("/recap", recap), web.get("/infos", infos), web.get("/routine", routine_texte_tel),
                     web.post("/parler-flux", parler_flux), web.post("/ecrire-flux", ecrire_flux), web.post("/stop", stop), web.get("/ws", ws_handler)])
     return app
 
