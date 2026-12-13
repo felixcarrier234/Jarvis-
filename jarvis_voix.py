@@ -2510,6 +2510,94 @@ async def handle_question(question: str) -> str:
     return r if r is not None else await ask_jarvis(conversation_id(), question)
 
 
+# ---------------------------------------------------------------------------
+# Routine du matin : à l'heure choisie, récap à voix haute sur le PC, puis musique
+# ---------------------------------------------------------------------------
+
+ROUTINE_HEURE = re.compile(r"\b(?P<h>\d{1,2})\s*(?:h|heures?|:)\s*(?P<m>\d{1,2})?\b", re.I)
+ROUTINE_MOT = re.compile(r"\broutine\b|chaque matin|tous les matins", re.I)
+ROUTINE_OFF = re.compile(r"\b(désactive|desactive|arrête|arrete|annule|enlève|enleve|supprime|stop|plus de)\b.*\broutine\b|"
+                         r"\broutine\b.*\b(désactivée?|desactivee?|off)\b", re.I)
+ROUTINE_LANCE = re.compile(r"\b(lance|fais|fait|démarre|demarre|essaie|essaye|teste|part)\b.*\broutine\b", re.I)
+ROUTINE_QUOI = re.compile(r"\b(quelle|c.est quoi|à quelle heure|a quelle heure|c.est à quelle|c.est a quelle)\b.*\broutine\b", re.I)
+JOURS_COURTS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+
+
+def _routine(s: dict | None = None) -> dict:
+    s = load_settings() if s is None else s
+    return {"actif": False, "jours": list(range(7)), "musique": True, **(s.get("routine_matin") or {})}
+
+
+def routine_texte(r: dict, heure: str) -> str:
+    jours = r["jours"]
+    quand = ("tous les jours" if len(jours) == 7 else "en semaine" if jours == [0, 1, 2, 3, 4]
+             else "la fin de semaine" if jours == [5, 6] else "le " + ", ".join(JOURS_COURTS[j] for j in jours))
+    h, m = map(int, heure.split(":"))
+    return f"{quand} à {fmt_hour(datetime.now().replace(hour=h, minute=m))}" + (", puis de la musique" if r["musique"] else "")
+
+
+async def executer_routine(s: dict | None = None, delai: float = 0) -> None:
+    """Récap du matin dit sur les haut-parleurs du PC, puis Spotify."""
+    await asyncio.sleep(delai)
+    s = load_settings() if s is None else s
+    try:
+        texte = await recap_text(await collect_overview(s), matin=True)
+    except Exception as exc:  # noqa: BLE001
+        texte = f"Bonjour ! Je n'ai pas pu préparer tout le récap ({exc})."
+    await diffuser({"t": "jarvis", "texte": "☀️ " + texte})
+    try:
+        await speak_on_pc(texte, wait=True, s=s)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Routine du matin (voix) : {exc}", flush=True)
+    if _routine(s)["musique"]:
+        try:
+            await controle_pc("mets de la musique")
+        except Exception as exc:  # noqa: BLE001
+            print(f"Routine du matin (musique) : {exc}", flush=True)
+
+
+async def gerer_routine(q: str) -> str | None:
+    """« Fais ma routine du matin à 7 h 40 en semaine », « désactive ma routine », « lance ma routine »…"""
+    if not ROUTINE_MOT.search(q) and not re.search(r"\broutine\b", q, re.I):
+        return None
+    s = load_settings()
+    r = _routine(s)
+    if ROUTINE_OFF.search(q):
+        r["actif"] = False
+        s["routine_matin"] = r
+        save_settings(s)
+        return "C'est fait, la routine du matin est désactivée."
+    m = ROUTINE_HEURE.search(q)
+    if m and ROUTINE_MOT.search(q):
+        h, mi = int(m.group("h")), int(m.group("m") or 0)
+        if h > 23 or mi > 59:
+            return "Je n'ai pas compris l'heure. Dis par exemple : routine du matin à 7 h 40."
+        if re.search(r"fin de semaine|week-?end", q, re.I):
+            r["jours"] = [5, 6]
+        elif re.search(r"semaine|lundi au vendredi|jours de travail|jours d.école|jours d.ecole", q, re.I):
+            r["jours"] = [0, 1, 2, 3, 4]
+        elif re.search(r"tous les jours|chaque jour|7 jours", q, re.I):
+            r["jours"] = list(range(7))
+        if re.search(r"sans (la )?musique", q, re.I):
+            r["musique"] = False
+        elif re.search(r"musique", q, re.I):
+            r["musique"] = True
+        r["actif"] = True
+        s["routine_matin"] = r
+        s["routine_heure"] = f"{h:02d}:{mi:02d}"
+        save_settings(s)
+        return f"Parfait. Je ferai ta routine {routine_texte(r, s['routine_heure'])} : le récap de ta journée à voix haute" \
+               + (", puis de la musique." if r["musique"] else ".") + " Laisse ton ordinateur allumé."
+    if ROUTINE_LANCE.search(q):
+        asyncio.create_task(executer_routine(s, delai=3))
+        return "Je lance ta routine du matin."
+    if ROUTINE_QUOI.search(q) or re.search(r"\broutine\b", q, re.I):
+        if r["actif"] and s.get("routine_heure"):
+            return f"Ta routine du matin est prévue {routine_texte(r, s['routine_heure'])}."
+        return "Tu n'as pas de routine du matin. Dis par exemple : fais ma routine du matin à 7 h 40 en semaine."
+    return None
+
+
 async def intention(question: str) -> str | None:
     """Les commandes directes (stop, courriels, PC, trajets, rappels, mémoire, listes). None sinon → l'IA répond."""
     if MOTS_STOP.match(question):
@@ -2532,6 +2620,8 @@ async def intention(question: str) -> str | None:
         return await creer_brouillon(m, ecrire=True)
     if (m := REPONDRE_SEUL.match(question)) and not re.search(r"\b(question|moi|ça|ca|cela|ceci)\b", m.group("qui") or "", re.I):
         return await demander_reponse((m.group("qui") or "").strip() or None)
+    if (r := await gerer_routine(question)) is not None:
+        return r
     if (r := await controle_pc(question)) is not None:
         return r
     if (r := await repondre_trajet(question)) is not None:
@@ -3036,6 +3126,14 @@ async def watcher(app) -> None:
                                                 "Pense à lui souhaiter.")
         except Exception as exc:  # noqa: BLE001
             print(f"Anniversaires : {exc}", flush=True)
+
+        try:  # routine du matin (récap à voix haute sur le PC, puis musique)
+            rt = _routine(s)
+            if rt["actif"] and now.weekday() in rt["jours"] and a_l_heure("routine_heure", ""):
+                print("☀️ Routine du matin", flush=True)
+                asyncio.create_task(executer_routine(s))
+        except Exception as exc:  # noqa: BLE001
+            print(f"Routine du matin : {exc}", flush=True)
 
         try:  # mode jeu automatique
             if s.get("mode_jeu_auto", True) and shutil.which("powershell.exe") and time.time() - etat.get("_jeu_t", 0) > 45:
