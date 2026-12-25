@@ -128,7 +128,7 @@ def diagnostic() -> None:
     print(f"  Voix réglée : "
           f"{s.get('voice', VOICE)} {s.get('voice_rate', '+0%')} {s.get('voice_pitch', '+0Hz')}"
           f"{' + effet IA' if s.get('voice_effect') else ''}")
-    ok(f"Token Telegram présent") if TOKEN else ko("Pas de token Telegram dans la config")
+    ok("Token Telegram présent") if TOKEN else ko("Pas de token Telegram dans la config")
     ok("ffmpeg installé") if shutil.which("ffmpeg") else ko("ffmpeg manquant : sudo apt install -y ffmpeg")
     try:
         with tempfile.TemporaryDirectory() as tmp:
@@ -743,6 +743,50 @@ def web_search(query: str, limit: int = 5) -> str:
     res = DDGS().text(query, region="ca-fr", max_results=limit) or []
     lines = [f"- {r.get('title', '')} : {r.get('body', '')[:300]} ({r.get('href', '')})" for r in res]
     return "\n".join(lines) or "(aucun résultat)"
+
+
+# « Montre-moi des photos de … » : les photos des articles publiés sur le sujet, puis d'autres images.
+PHOTOS_DEMANDE = re.compile(
+    r"^\s*(?:(?:ok|hey|salut)\W+)?(?:jarvis\W+)?(?:(?:peux-tu|pourrais-tu|tu peux|est-ce que tu peux)\s+)?"
+    r"(?:me\s+|m['’])?(?:montre|montres|montrer|affiche|afficher|trouve|trouver|cherche|chercher|donne)(?:[- ]moi)?\s+"
+    r"(?:des|les|quelques|de|la|une)?\s*(?:photos?|images?|pictures?)\s+"
+    r"(?:du\s+|des\s+|de\s+|d['’]|sur\s+|à propos d[eu]s?\s+|a propos d[eu]s?\s+|concernant\s+)?(?P<q>.+?)\s*[.!?]*$", re.I)
+
+
+def sujet_photos(question: str) -> str | None:
+    m = PHOTOS_DEMANDE.match(question or "")
+    return m.group("q").strip(" «»\"'") if m and m.group("q").strip() else None
+
+
+def photos_sujet(query: str, limite: int = 12) -> list[dict]:
+    """Photos publiées à propos d'un sujet : d'abord celles des articles de presse récents,
+    puis des images trouvées sur le web pour compléter."""
+    from ddgs import DDGS
+
+    out: list[dict] = []
+    vues: set[str] = set()
+
+    def ajoute(image, miniature, titre, source, lien, quand="", article=False):
+        image = (image or "").replace("http://", "https://", 1)
+        miniature = (miniature or image).replace("http://", "https://", 1)
+        if not image.startswith("https://") or image in vues:
+            return
+        vues.add(image)
+        out.append({"image": image, "miniature": miniature, "titre": re.sub(r"\s+", " ", titre or "").strip(),
+                    "source": source or "", "lien": lien or image, "date": (quand or "")[:10], "article": article})
+
+    try:
+        for r in DDGS().news(query, region="ca-fr", max_results=limite) or []:
+            ajoute(r.get("image"), r.get("image"), r.get("title"), r.get("source"), r.get("url"), r.get("date"), True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Photos (nouvelles) : {exc}", flush=True)
+    if len(out) < limite:
+        try:
+            for r in DDGS().images(query, region="ca-fr", max_results=limite) or []:
+                ajoute(r.get("image"), r.get("thumbnail"), r.get("title"), r.get("source"), r.get("url"))
+        except Exception as exc:  # noqa: BLE001
+            print(f"Photos (images) : {exc}", flush=True)
+    return out[:limite]
 
 
 # ---------------------------------------------------------------------------
@@ -2719,6 +2763,9 @@ async def intention(question: str) -> str | None:
     if MOTS_STOP.match(question):
         stop_pc_voice()
         return "D'accord."
+    if sujet := sujet_photos(question):
+        await diffuser({"t": "photos", "q": sujet})  # la page du PC ouvre les photos
+        return f"Voici ce qui a été publié sur {sujet}."
     if MOTS_JEU_OFF.search(question):
         return await mode_jeu(False)
     if MOTS_JEU_ON.search(question):
@@ -3401,7 +3448,7 @@ function bulle(texte, qui, suite) {
   while (fil.children.length > 40) fil.firstChild.remove();
   fil.scrollTop = fil.scrollHeight; dernierJarvis = qui === 'jarvis' ? d : null; }
 function changeEtat(v) { const avant = etat; etat = v; corps.className = v; taper($('statut'), libelles[v] || v);
-  if (v !== avant && (v === 'ecoute' || v === 'parle')) balayer(); if (v === 'repos') finCarte();
+  if (v !== avant && (v === 'ecoute' || v === 'parle')) balayer(); if (v === 'repos' && !sujetOuvert) finCarte();
   if (v !== 'ecoute' && v !== 'suivi') corps.style.setProperty('--niveau', 0); }
 function majMainsLibres() { $('mainsLibres').setAttribute('aria-pressed', mainsLibres);
   $('mainsLibres').textContent = mainsLibres ? '👂 « Hey Jarvis » activé' : '👂 « Hey Jarvis » désactivé';
@@ -3432,6 +3479,7 @@ function connecter() {
     else if (m.t === 'moi') bulle(m.texte, 'moi');
     else if (m.t === 'jarvis') bulle(m.texte, 'jarvis', m.suite);
     else if (m.t === 'erreur') bulle(m.texte, 'erreur');
+    else if (m.t === 'photos') afficherPhotos(m.q);
     else if (m.t === 'jeu') $('sous').textContent = m.v ? '🎮 Mode jeu' + (m.nom ? ' — ' + m.nom : '') : 'Systèmes en ligne';
     else if (m.t === 'reveil') { corps.classList.add('reveil'); setTimeout(() => corps.classList.remove('reveil'), 500); } };
 }
@@ -3542,7 +3590,7 @@ PAGE_AUTO = r"""<!doctype html>
   <button id="conv" class="dyn" aria-pressed="true">💬 Suivi</button>
   <button id="stop" class="dyn">■ Silence</button>
 </div>
-<div class="note">Touchez une carte pour que Jarvis vous en parle</div>
+<div class="note">Touchez une carte pour ouvrir sa page · « Montre-moi des photos de… »</div>
 </div>
 <script>
 /*CARTES_JS*/
@@ -3619,7 +3667,7 @@ function horloge() { const d = new Date();
   $('date').textContent = d.toLocaleDateString('fr-CA', { weekday:'long', day:'numeric', month:'long' }); }
 setInterval(horloge, 1000); horloge();
 function changeEtat(v) { const avant = etat; etat = v; document.body.className = v; taper($('statut'), libelles[v] || v); $('mode').textContent = modes[v] || v;
-  if (v !== avant && (v === 'ecoute' || v === 'parle')) balayer(); if (v === 'repos' || v === 'erreur') finCarte(); }
+  if (v !== avant && (v === 'ecoute' || v === 'parle')) balayer(); if ((v === 'repos' || v === 'erreur') && !sujetOuvert) finCarte(); }
 function bulle(texte, qui) {
   const p = document.createElement('div'); p.className = 'bulle ' + qui;
   const q = document.createElement('span'); q.className = 'qui'; q.textContent = qui === 'moi' ? 'Vous' : qui === 'erreur' ? 'Système' : 'Jarvis';
@@ -3706,6 +3754,7 @@ async function lireFlux(r, monJeton) {
         const d = JSON.parse(ligne);
         if (d.t === 'fin' && d.temps) { const t = d.temps, f = x => x == null ? '–' : String(x).replace('.', ',');
           $('chrono').textContent = `Compréhension ${f(t.ecoute)} s · IA ${f(t.ia)} s · Voix ${f(t.voix)} s`; }
+        if (d.t === 'photos') afficherPhotos(d.q);
         if (d.t === 'question') { question = d.v; if (question) { bulle(question, 'moi'); $('transcription').textContent = '« ' + question + ' »'; } }
         else if (d.t === 'phrase') {
           texte += (texte ? ' ' : '') + d.texte;
@@ -3774,7 +3823,7 @@ $('reacteur').onclick = async () => {
     ecouter();
   } catch (e) { bulle('Micro refusé : Réglages → Safari → Micro → Autoriser. (' + e.message + ')', 'erreur'); }
 };
-brancherCartes(q => { if (etat !== 'pense') demander(q); });
+brancherCartes(q => { if (etat !== 'pense') demander(q); }, entetes());
 $('stop').onclick = arreter;
 $('conv').onclick = () => { conversation = !conversation; try { localStorage.setItem('jarvis-auto-conv', conversation ? 'oui' : 'non'); } catch (e) {} majConv(); };
 $('recap').onclick = async () => {
@@ -3843,38 +3892,121 @@ DYN_CSS = r"""
   @keyframes scan { 0% { opacity:1; top:-12vh; } to { opacity:0; top:100vh; } }
   .curseur::after { content:"▌"; margin-left:2px; animation:clignote .8s steps(2) infinite; }
   @media (prefers-reduced-motion: reduce) { .carte, .dyn, .onde, .choc, #balayage, .ligne.glisse { animation:none !important; transition:none !important; } }
+
+  /* Page d'un sujet : s'ouvre quand on touche une carte */
+  #sujet { position:fixed; inset:0; z-index:40; overflow-y:auto; -webkit-overflow-scrolling:touch;
+           background:radial-gradient(ellipse at 50% 0%, #0a2740 0%, #03070f 70%);
+           padding:calc(env(safe-area-inset-top) + 10px) 14px calc(env(safe-area-inset-bottom) + 16px);
+           animation:sujetEntre .35s cubic-bezier(.2,.9,.3,1.1); }
+  #sujet[hidden], #visionneuse[hidden] { display:none; }
+  @keyframes sujetEntre { from { opacity:0; transform:translateX(30px); } }
+  .sCorps { max-width:760px; margin:0 auto; display:flex; flex-direction:column; gap:12px; }
+  .sTete { position:sticky; top:calc(-10px - env(safe-area-inset-top)); z-index:2; display:flex; align-items:center; gap:12px;
+           margin:0 -14px; padding:calc(env(safe-area-inset-top) + 8px) 14px 8px; background:#03101c; box-shadow:0 6px 14px #03070f; }
+  .sRetour, .sSaisie button, .vBoutons a, .vBoutons button { font:inherit; font-size:13px; color:var(--cyan); background:var(--panel);
+           border:1px solid var(--cyan); border-radius:999px; padding:7px 13px; cursor:pointer; text-decoration:none; }
+  .sRetour { white-space:nowrap; flex:none; }
+  .sSaisie { padding:0 !important; max-width:none; width:auto; }
+  .sGros small, .sLigne .pale { font-size:13px; color:var(--muted); font-weight:400; }
+  #sujet .avant { display:none; }
+  @media (max-width:520px) { .sStatut { display:none; } .sTitre { font-size:14px; letter-spacing:.22em; } }
+  .sTitre { flex:1; font-size:15px; letter-spacing:.32em; color:var(--cyan); text-transform:uppercase; text-shadow:0 0 10px #3fd8ff88; }
+  .sStatut { font-size:10px; letter-spacing:.2em; color:var(--muted); text-transform:uppercase; }
+  .sBloc { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:10px 12px; }
+  .sBloc h3 { margin:0 0 8px; font-size:9.5px; font-weight:400; letter-spacing:.24em; color:var(--muted); text-transform:uppercase; }
+  .sBloc h3 span { color:var(--cyan); letter-spacing:.08em; text-transform:none; }
+  .sGros { font-size:34px; font-weight:300; color:var(--white); }
+  .sLigne { display:flex; justify-content:space-between; gap:12px; padding:7px 0; border-top:1px solid #0f2c3c; font-size:14px; }
+  .sLigne:first-child { border-top:none; } .sLigne b { color:var(--cyan); font-weight:500; white-space:nowrap; }
+  .sLigne .pale { color:var(--muted); font-size:12px; }
+  .sAlerte { color:var(--amber); padding:4px 0; }
+  .sLien { display:block; width:100%; text-align:left; font:inherit; font-size:14px; color:var(--text); background:none; border:none;
+           border-top:1px solid #0f2c3c; padding:9px 0; cursor:pointer; }
+  .sLien:first-child { border-top:none; } .sLien:hover { color:var(--cyan); }
+  .sLien small { display:block; color:var(--muted); font-size:11px; margin-top:2px; }
+  .sSaisie { display:flex; gap:8px; margin-top:8px; }
+  .sSaisie input { flex:1; min-width:0; font:inherit; font-size:15px; padding:9px 12px; border-radius:10px; border:1px solid var(--line);
+                   background:#06111dcc; color:var(--text); user-select:text; -webkit-user-select:text; }
+  .sSaisie input:focus { outline:1px solid var(--cyan); }
+  body.ecoute #sMicro, body.suivi #sMicro { background:#0b3346; box-shadow:0 0 14px #3fd8ff88; }
+  body.parle #sMicro { color:var(--white); border-color:var(--white); }
+  #sFil { display:flex; flex-direction:column; }
+  #sujet #fil, #sujet #journal { max-height:none; min-height:60px; padding:0; overflow:visible; flex:none; }
+  .separateur { align-self:center; font-size:10px; letter-spacing:.24em; color:var(--muted); text-transform:uppercase; padding:6px 0; }
+  .photos { display:grid; grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)); gap:8px; margin-top:10px; }
+  .photo { position:relative; aspect-ratio:4/3; padding:0; border:1px solid var(--line); border-radius:5px; overflow:hidden;
+           background:#0e2a3a; cursor:pointer; animation:entreCarte .5s cubic-bezier(.2,.9,.3,1.2) both; animation-delay:var(--d, 0s); }
+  .photo img { width:100%; height:100%; object-fit:cover; display:block; transition:transform .4s; }
+  .photo:hover img { transform:scale(1.07); }
+  .photo span { position:absolute; left:0; right:0; bottom:0; padding:16px 6px 5px; font-size:10.5px; line-height:1.25; color:#e9fdff; text-align:left;
+                background:linear-gradient(transparent, #000d); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .photo i { position:absolute; top:5px; left:5px; font-style:normal; font-size:9px; letter-spacing:.12em; text-transform:uppercase;
+             color:var(--cyan); background:#03070fd0; padding:2px 6px; border-radius:3px; }
+  .photos .vide { grid-column:1 / -1; }
+  #visionneuse { position:fixed; inset:0; z-index:60; background:#000000ee; display:flex; flex-direction:column; align-items:center;
+                 justify-content:center; gap:12px; padding:20px; animation:entre .25s ease-out; }
+  #visionneuse img { max-width:100%; max-height:70vh; border-radius:6px; box-shadow:0 0 40px #3fd8ff33; }
+  .vTexte { max-width:700px; text-align:center; } .vTexte b { display:block; color:var(--white); font-weight:500; }
+  .vTexte span { color:var(--muted); font-size:12px; } .vBoutons { display:flex; gap:10px; }
 """
 
 CARTES_HTML = r"""
 <div id="balayage"></div>
 <div class="grille" id="grille">
-  <div class="carte dyn" id="cMeteo" data-q="Quelle météo pour aujourd'hui et demain ?">
+  <div class="carte dyn" id="cMeteo" data-titre="Météo" data-q="Quelle météo pour aujourd'hui et demain ?">
     <div class="titre"><span>Météo</span><span id="mVille"></span></div>
     <div class="gros" id="mTemp"><div class="squelette"></div></div>
     <div class="ligne" id="mCiel"><div class="squelette court"></div></div>
     <div class="ligne pale" id="mDetail"></div>
   </div>
-  <div class="carte dyn" id="cAgenda" data-q="Qu'est-ce que j'ai à mon agenda aujourd'hui et demain ?">
+  <div class="carte dyn" id="cAgenda" data-titre="Agenda" data-q="Qu'est-ce que j'ai à mon agenda aujourd'hui et demain ?">
     <div class="titre"><span>Agenda</span><span id="aNb"></span></div>
     <div id="aListe"><div class="squelette"></div><div class="squelette court"></div></div>
   </div>
-  <div class="carte dyn" id="cCourriels" data-q="Lis-moi mes courriels importants.">
+  <div class="carte dyn" id="cCourriels" data-titre="Courriels" data-q="Lis-moi mes courriels importants.">
     <div class="titre"><span>Courriels</span><span id="cNb"></span></div>
     <div class="gros" id="cGros"><div class="squelette"></div></div>
     <div class="ligne pale" id="cDe"></div>
   </div>
-  <div class="carte dyn" id="cRappels" data-q="Quels sont mes rappels ?">
+  <div class="carte dyn" id="cRappels" data-titre="Rappels" data-q="Quels sont mes rappels ?">
     <div class="titre"><span>Rappels</span><span id="rNb"></span></div>
     <div id="rListe"><div class="squelette"></div><div class="squelette court"></div></div>
   </div>
-  <div class="carte dyn large" id="cHockey" data-q="C'est quoi le résultat du Canadien ?">
+  <div class="carte dyn large" id="cHockey" data-titre="Canadiens" data-photos="Canadiens de Montréal" data-q="C'est quoi le résultat du Canadien ?">
     <div class="titre"><span>Canadiens</span><span>NHL</span></div>
     <div class="ligne" id="hTexte"><div class="squelette"></div></div>
   </div>
-  <div class="carte dyn large" id="cNouvelles" data-q="Quelles sont les nouvelles ?">
+  <div class="carte dyn large" id="cNouvelles" data-titre="Nouvelles" data-photos="auto" data-q="Quelles sont les nouvelles ?">
     <div class="titre"><span>Nouvelles</span><span id="nHeure"></span></div>
     <div id="nListe"><div class="squelette"></div><div class="squelette court"></div></div>
   </div>
+</div>
+<section id="sujet" hidden aria-modal="true" role="dialog" aria-labelledby="sTitre">
+  <div class="sCorps">
+    <div class="sTete">
+      <button class="sRetour dyn" id="sRetour" aria-label="Retour au tableau">← Retour</button>
+      <div class="sTitre" id="sTitre"></div>
+      <div class="sStatut" id="sStatut"></div>
+    </div>
+    <div class="sBloc" id="sDetails"></div>
+    <div class="sBloc">
+      <h3>Photos publiées <span id="sPhotosSujet"></span></h3>
+      <form class="sSaisie" id="sPhotosForm"><input id="sPhotosQ" placeholder="Photos sur un sujet… (ex. : Tesla, Montréal, l'or)" autocomplete="off">
+        <button class="dyn">🔍</button></form>
+      <div class="photos" id="sPhotos"></div>
+    </div>
+    <div class="sBloc sConv">
+      <h3>Conversation</h3>
+      <div id="sFil"></div>
+      <form class="sSaisie" id="sForm"><button type="button" class="dyn" id="sMicro" aria-label="Parler à Jarvis">🎤</button>
+        <input id="sTexte" placeholder="Une question là-dessus ?" autocomplete="off"><button class="dyn">Envoyer</button></form>
+    </div>
+  </div>
+</section>
+<div id="visionneuse" hidden role="dialog" aria-label="Photo">
+  <img id="vImage" alt="" referrerpolicy="no-referrer">
+  <div class="vTexte"><b id="vTitre"></b><span id="vSource"></span></div>
+  <div class="vBoutons"><a id="vLien" target="_blank" rel="noopener noreferrer">Voir la publication ↗</a><button id="vFermer">Fermer</button></div>
 </div>
 """
 
@@ -3943,10 +4075,97 @@ function remplirCartes(d) {
 async function infosJarvis(entetes) {
   const r = await fetch('/infos', { headers: entetes || {}, credentials: 'same-origin' });
   if (!r.ok) throw new Error(r.status);
-  const d = await r.json(); remplirCartes(d); return d;
+  const d = await r.json(); derniereInfos = d; remplirCartes(d); return d;
 }
-function brancherCartes(quandTouchee) {
-  document.querySelectorAll('.carte[data-q]').forEach(c => c.addEventListener('click', () => { carteActive(c); quandTouchee(c.dataset.q, c); }));
+/* ===== Page d'un sujet : on touche une carte → une page à part pour en parler, avec les photos publiées ===== */
+let derniereInfos = {}, poserQuestion = () => {}, entetesSujet = {}, sujetOuvert = null, filOrigine = null;
+const $s = id => document.getElementById(id);
+function filConversation() { return $s('fil') || $s('journal'); }   // PC : #fil · auto : #journal
+function details(id, d) {
+  const L = (g, dr) => `<div class="sLigne"><span>${g}</span><b>${dr}</b></div>`, vide = t => `<div class="vide">${t}</div>`;
+  if (id === 'cMeteo') { const m = d.meteo; if (!m) return vide('Météo non configurée.');
+    return `<div class="sGros">${esc(m.temp)}° <small class="pale">ressenti ${esc(m.ressenti)}° · ${esc(m.ville || '')}</small></div>
+      <div>${esc(m.ciel)} · vent ${esc(m.vent)} km/h</div>${(d.alertes || []).map(a => `<div class="sAlerte">⚠ ${esc(a)}</div>`).join('')}
+      ${(m.jours || []).map(j => L(`${esc(j.nom)} <span class="pale">${esc(j.ciel)}${j.pluie ? ' · ' + esc(j.pluie) + ' % de précip.' : ''}${j.neige_cm ? ' · ' + esc(j.neige_cm) + ' cm de neige' : ''}</span>`,
+        `${esc(j.min)}° / ${esc(j.max)}°`)).join('')}`; }
+  if (id === 'cAgenda') { const a = d.agenda || []; return a.length ? a.map(e => L(esc(e.titre) + (e.lieu ? ` <span class="pale">· ${esc(e.lieu)}</span>` : ''), esc(e.quand))).join('') : vide('Rien de prévu aujourd\'hui ni demain.'); }
+  if (id === 'cCourriels') { const c = d.courriels; if (!c) return vide('Courriels non configurés.');
+    return `<div class="sGros">${esc(c.nb)} <small class="pale">non lus</small></div>` + ((c.liste || []).map(m =>
+      L(`${m.important ? '★ ' : ''}${esc(m.objet || '(sans objet)')} <span class="pale">· ${esc(m.de)}</span>`, esc(m.quand))).join('') || vide('Aucun courriel non lu.')); }
+  if (id === 'cRappels') { const r = d.rappels || []; return r.length ? r.map(x => L(esc(x.quoi), esc(x.quand))).join('') : vide('Aucun rappel pour les prochaines heures.'); }
+  if (id === 'cHockey') return `<div>${esc(d.hockey || 'Pas de match récent.')}</div>`;
+  if (id === 'cNouvelles') { const n = d.nouvelles || []; return n.length ? n.map(t =>
+      `<button class="sLien" data-nouvelle="${esc(t)}">› ${esc(t)}<small>Toucher : photos + Jarvis vous en parle</small></button>`).join('') : vide('Aucune nouvelle.'); }
+  return '';
+}
+function separateur(titre) { const fil = filConversation(); if (!fil) return;
+  const d = document.createElement('div'); d.className = 'separateur'; d.textContent = '— ' + titre + ' —'; fil.appendChild(d); }
+function ouvrirSujet(o) {   // o = { id, titre, q (question à Jarvis), photos (sujet des photos) }
+  const page = $s('sujet'), fil = filConversation(); if (!page) return;
+  if (!sujetOuvert) {
+    if (fil) { filOrigine = { parent: fil.parentNode, suivant: fil.nextSibling }; $s('sFil').appendChild(fil);
+      [...fil.children].forEach(el => el.classList.add('avant')); }
+    page.hidden = false; page.scrollTop = 0;
+    try { history.pushState({ sujet: o.id }, '', '#' + (o.id || 'sujet')); } catch (e) {}
+  }
+  sujetOuvert = o.id || 'sujet';
+  $s('sTitre').textContent = o.titre || 'Sujet';
+  const det = o.id ? details(o.id, derniereInfos) : '';
+  $s('sDetails').innerHTML = det; $s('sDetails').hidden = !det;
+  separateur(o.titre || 'Sujet');
+  let sujetPhotos = o.photos;
+  if (sujetPhotos === 'auto') sujetPhotos = (derniereInfos.nouvelles || [])[0] || 'actualités Québec';
+  if (sujetPhotos) chercherPhotos(sujetPhotos); else { $s('sPhotos').innerHTML = '<div class="vide">Tapez un sujet pour voir les photos publiées.</div>'; $s('sPhotosSujet').textContent = ''; $s('sPhotosQ').value = ''; }
+  if (o.q) poserQuestion(o.q);
+}
+function fermerSujet(depuisHistorique) {
+  if (!sujetOuvert) return;
+  const fil = filConversation();
+  if (fil && filOrigine) filOrigine.parent.insertBefore(fil, filOrigine.suivant && filOrigine.suivant.parentNode === filOrigine.parent ? filOrigine.suivant : null);
+  if (fil) fil.querySelectorAll('.avant').forEach(el => el.classList.remove('avant'));
+  $s('sujet').hidden = true; sujetOuvert = null; finCarte(); fermerPhoto();
+  if (!depuisHistorique && location.hash) { try { history.back(); } catch (e) {} }
+}
+async function chercherPhotos(q) {
+  q = String(q || '').trim(); if (!q) return;
+  $s('sPhotosSujet').textContent = '· ' + q; $s('sPhotosQ').value = q;
+  $s('sPhotos').innerHTML = '<div class="squelette"></div><div class="squelette court"></div>';
+  try {
+    const r = await fetch('/photos?q=' + encodeURIComponent(q), { headers: entetesSujet, credentials: 'same-origin' });
+    const d = await r.json(), liste = d.photos || [];
+    if ($s('sPhotosSujet').textContent !== '· ' + q) return;   // une autre recherche a été lancée entre-temps
+    $s('sPhotos').innerHTML = liste.length ? '' : '<div class="vide">Aucune photo trouvée' + (d.erreur ? ' (' + esc(d.erreur) + ')' : '') + '.</div>';
+    liste.forEach((p, k) => {
+      const b = document.createElement('button'); b.className = 'photo'; b.style.setProperty('--d', (k * 0.05) + 's');
+      b.innerHTML = `<img loading="lazy" referrerpolicy="no-referrer" alt="${esc(p.titre)}" src="${esc(p.miniature)}">` +
+        (p.article ? '<i>Publié</i>' : '') + `<span>${esc(p.source ? p.source + ' · ' : '')}${esc(p.titre)}</span>`;
+      b.querySelector('img').onerror = () => b.remove();
+      b.onclick = () => voirPhoto(p); $s('sPhotos').appendChild(b);
+    });
+  } catch (e) { $s('sPhotos').innerHTML = '<div class="vide">Impossible de chercher les photos (' + esc(e.message) + ').</div>'; }
+}
+function voirPhoto(p) { $s('vImage').src = p.image; $s('vImage').onerror = () => { $s('vImage').src = p.miniature; };
+  $s('vTitre').textContent = p.titre || ''; $s('vSource').textContent = [p.source, p.date].filter(Boolean).join(' · ');
+  $s('vLien').href = p.lien || p.image; $s('visionneuse').hidden = false; }
+function fermerPhoto() { const v = $s('visionneuse'); if (v) { v.hidden = true; $s('vImage').removeAttribute('src'); } }
+// « Montre-moi des photos de … » à la voix : ouvre la page des photos.
+function afficherPhotos(q) { if (sujetOuvert) chercherPhotos(q); else ouvrirSujet({ id: '', titre: 'Photos', photos: q }); }
+if ($s('sujet')) {
+  $s('sRetour').onclick = () => fermerSujet(false);
+  window.addEventListener('popstate', () => fermerSujet(true));
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (!$s('visionneuse').hidden) fermerPhoto(); else fermerSujet(false); } });
+  $s('sPhotosForm').onsubmit = e => { e.preventDefault(); chercherPhotos($s('sPhotosQ').value); };
+  $s('sForm').onsubmit = e => { e.preventDefault(); const t = $s('sTexte').value.trim(); if (t) { poserQuestion(t); $s('sTexte').value = ''; } };
+  $s('sMicro').onclick = () => $s('reacteur')?.click();
+  $s('sDetails').addEventListener('click', e => { const n = e.target.closest('[data-nouvelle]'); if (!n) return;
+    chercherPhotos(n.dataset.nouvelle); poserQuestion('Parle-moi de cette nouvelle : ' + n.dataset.nouvelle); });
+  $s('vFermer').onclick = fermerPhoto; $s('visionneuse').onclick = e => { if (e.target.id === 'visionneuse' || e.target.id === 'vImage') fermerPhoto(); };
+  const st = $s('statut'); if (st) new MutationObserver(() => { $s('sStatut').textContent = st.textContent; }).observe(st, { childList: true, characterData: true, subtree: true });
+}
+function brancherCartes(quandTouchee, entetes) {
+  poserQuestion = q => quandTouchee(q); entetesSujet = entetes || {};
+  document.querySelectorAll('.carte[data-q]').forEach(c => c.addEventListener('click', () => {
+    carteActive(c); ouvrirSujet({ id: c.id, titre: c.dataset.titre, q: c.dataset.q, photos: c.dataset.photos }); }));
 }
 """
 
@@ -4255,7 +4474,7 @@ def build_web_app():
     from aiohttp import web
 
     allowed_hosts = {f"localhost:{WEB_PORT}", f"127.0.0.1:{WEB_PORT}", f"[::1]:{WEB_PORT}"}
-    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine"}
+    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos"}
 
     @web.middleware
     async def securite(request, handler):
@@ -4349,6 +4568,8 @@ def build_web_app():
             await resp.write((json.dumps(d, ensure_ascii=False) + "\n").encode())
 
         await envoyer({"t": "question", "v": question})
+        if sujet := sujet_photos(question):
+            await envoyer({"t": "photos", "q": sujet})
         t0 = time.perf_counter()
         temps = {"ecoute": round(t_ecoute, 1)}
 
@@ -4445,8 +4666,28 @@ def build_web_app():
         if "courriels" in o:
             c = o["courriels"]
             out["courriels"] = {"nb": len(c), "importants": sum(1 for m in c if m.get("categorie") == "important"),
-                                "dernier": (parseaddr(c[0]["de"])[0] or c[0]["de"]) if c else ""}
+                                "dernier": (parseaddr(c[0]["de"])[0] or c[0]["de"]) if c else "",
+                                "liste": [{"de": parseaddr(m["de"])[0] or m["de"], "objet": m.get("objet", ""),
+                                           "quand": m.get("quand", ""), "important": m.get("categorie") == "important"}
+                                          for m in c[:10]]}
         return web.json_response(out)
+
+    cache_photos: dict = {}
+
+    async def photos(request):
+        """Photos publiées sur un sujet (page d'un sujet, ou « montre-moi des photos de … »). Gardées 15 min."""
+        q = re.sub(r"\s+", " ", request.query.get("q", "")).strip()[:120]
+        if not q:
+            return web.json_response({"q": "", "photos": []})
+        cle = q.lower()
+        if not (cle in cache_photos and time.time() - cache_photos[cle][0] < 900):
+            try:
+                cache_photos[cle] = (time.time(), await asyncio.to_thread(photos_sujet, q))
+            except Exception as exc:  # noqa: BLE001
+                return web.json_response({"q": q, "photos": [], "erreur": str(exc)})
+            while len(cache_photos) > 50:
+                cache_photos.pop(next(iter(cache_photos)))
+        return web.json_response({"q": q, "photos": cache_photos[cle][1]})
 
     app = web.Application(middlewares=[securite], client_max_size=20 * 1024 * 1024)
     async def stop(request):
@@ -4476,7 +4717,7 @@ def build_web_app():
         return ws
 
     app.add_routes([web.get("/", index), web.get("/auto", page_auto), web.post("/parler", parler), web.post("/ecrire", ecrire),
-                    web.post("/recap", recap), web.get("/infos", infos), web.get("/routine", routine_texte_tel),
+                    web.post("/recap", recap), web.get("/infos", infos), web.get("/photos", photos), web.get("/routine", routine_texte_tel),
                     web.post("/parler-flux", parler_flux), web.post("/ecrire-flux", ecrire_flux), web.post("/stop", stop), web.get("/ws", ws_handler)])
     return app
 
