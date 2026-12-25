@@ -69,6 +69,7 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Gérard — Belgique", "fr-BE-GerardNeural", "+0%", "+0Hz", False),
 ]
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
+SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
 WEB_HOST = os.environ.get("JARVIS_HOST", "127.0.0.1")
 WEB_PORT = int(os.environ.get("JARVIS_PORT", "8765"))
 
@@ -1845,20 +1846,23 @@ MODEL = cfg.get("intelligence", {}).get("default_model") or "qwen3.5:2b"
 history: dict[int, deque] = defaultdict(lambda: deque(maxlen=10))
 
 
-def system_prompt(extra: str = "") -> str:
+def date_heure() -> str:
     now = datetime.now().astimezone()
+    return (f"Nous sommes {JOURS[now.weekday()]} {now.day} {MOIS[now.month - 1]} {now.year}, "
+            f"il est {fmt_hour(now)}.")
+
+
+def system_prompt(extra: str = "", heure: bool = True) -> str:
     base = (
         "Tu es Jarvis, l'assistant personnel de l'utilisateur. Tu réponds toujours en français, "
-        "de façon naturelle, chaleureuse et assez courte (2 à 5 phrases), car ta réponse sera lue "
+        "de façon naturelle, chaleureuse et courte (1 à 3 phrases, va droit au but ; plus long seulement si on te demande des détails), car ta réponse sera lue "
         "à voix haute. N'utilise pas de listes, d'emojis ni de mise en forme. "
         "Tu as accès à l'agenda, aux courriels, à la météo, aux nouvelles et à Internet : quand c'est "
         "utile, ces informations te sont fournies dans son message. Ne dis jamais que tu n'y as pas "
         "accès. Tu peux aussi créer des rappels (« rappelle-moi … »), retenir des choses (« souviens-toi que … ») "
         "et gérer des listes (« ajoute du lait à l'épicerie »), répondre à ses courriels (« réponds à Amélie que … »), "
         "ajouter, déplacer ou annuler des rendez-vous (« ajoute dentiste mardi à 14 h à mon agenda »), "
-        "ouvrir des applis et régler le son de l'ordinateur, et calculer des temps de trajet. "
-        f"Nous sommes {JOURS[now.weekday()]} {now.day} {MOIS[now.month - 1]} {now.year}, "
-        f"il est {fmt_hour(now)}."
+        "ouvrir des applis et régler le son de l'ordinateur, et calculer des temps de trajet."
     )
     faits = memoire_texte()
     if faits:
@@ -1869,6 +1873,8 @@ def system_prompt(extra: str = "") -> str:
                  "tu vouvoies l'utilisateur et l'appelles « Monsieur », avec une pointe d'humour discret.")
     if extra:
         base += "\n\n" + extra
+    if heure:
+        base += "\n\n" + date_heure()
     return base
 
 
@@ -1991,6 +1997,25 @@ async def pick_model(client: httpx.AsyncClient) -> str:
     return chosen
 
 
+async def charger_ia() -> None:
+    """Charge l'IA d'avance (presque gratuit si elle l'est déjà). Toujours avec options_ia() : avec d'autres
+    réglages (num_ctx), Ollama recharge le modèle au complet, puis encore une fois à la vraie question."""
+    if _jeu["actif"] or ia_en_pause() or _chargement["en_cours"]:
+        return
+    _chargement["en_cours"] = True
+    try:
+        async with httpx.AsyncClient(timeout=120) as client:
+            await client.post(f"{OLLAMA}/api/chat", json={"model": await pick_model(client), "messages": [],
+                                                          "options": options_ia(), "keep_alive": garder_ia()})
+    except Exception as exc:  # noqa: BLE001
+        print(f"Préchauffage de l'IA : {exc}", flush=True)
+    finally:
+        _chargement["en_cours"] = False
+
+
+_chargement = {"en_cours": False}
+
+
 async def llm(messages: list[dict]) -> str:
     if ia_en_pause():
         return PAUSE_MSG
@@ -2096,7 +2121,8 @@ async def _messages_pour(chat_id: int, question: str) -> list[dict]:
             "Voici mes vraies données (utilise-les pour me répondre, n'invente rien d'autre) :\n\n"
             f"{extra}\n\nMa question : {question}"
         )
-    return [{"role": "system", "content": system_prompt()}, *history[chat_id], {"role": "user", "content": content}]
+    content = f"[{date_heure()}]\n{content}"
+    return [{"role": "system", "content": system_prompt(heure=False)}, *history[chat_id], {"role": "user", "content": content}]
 
 
 async def ask_jarvis(chat_id: int, question: str) -> str:
@@ -2146,6 +2172,10 @@ FIN_PHRASE = re.compile(r"(?<=[.!?…:;])\s+(?=[A-ZÀ-Ý«\"0-9])|\n+")
 VIRGULE = re.compile(r"(?<=[,;:])\s+")
 
 
+async def _un_morceau(texte: str):
+    yield texte
+
+
 async def phrases(flux):
     """Regroupe un flux de texte en phrases (dès qu'une phrase est complète, on la donne).
     La toute première peut être coupée à une virgule, pour que Jarvis commence à parler plus vite."""
@@ -2153,12 +2183,12 @@ async def phrases(flux):
     premiere = True
     async for morceau in flux:
         tampon += morceau
-        if premiere and len(tampon) > 70 and not FIN_PHRASE.search(tampon):
+        if premiere and len(tampon) > 50 and not FIN_PHRASE.search(tampon):
             m = None
             for m in VIRGULE.finditer(tampon):
-                if m.start() >= 25:
+                if m.start() >= 18:
                     break
-            if m and m.start() >= 25 and clean(tampon[:m.start()]):
+            if m and m.start() >= 18 and clean(tampon[:m.start()]):
                 premiere = False
                 yield clean(tampon[:m.start()])
                 tampon = tampon[m.end():]
@@ -2239,7 +2269,7 @@ def whisper():
 def transcribe(path: str, rapide: bool = False) -> str:
     segments, _ = whisper().transcribe(path, language="fr",
                                        beam_size=1 if rapide or _whisper_info["appareil"] == "processeur" else 5,
-                                       vad_filter=True)
+                                       vad_filter=True, condition_on_previous_text=False)
     return " ".join(seg.text.strip() for seg in segments).strip()
 
 
@@ -2417,15 +2447,18 @@ async def speak_on_pc(text: str, wait: bool = False, s: dict | None = None) -> N
         task.add_done_callback(_bg_tasks.discard)
 
 
-async def dire_phrases(source) -> str:
+async def dire_phrases(source, ecoute: float = 0.0) -> str:
     """Dit des phrases au fur et à mesure qu'elles arrivent : la phrase suivante est fabriquée
     pendant que la précédente est jouée. Retourne tout le texte."""
     gen = _lecture["gen"]
     fabriques: asyncio.Queue = asyncio.Queue()
     texte = []
+    t0, t_ia, chrono_fait = time.perf_counter(), 0.0, False
 
     async def producteur():
+        nonlocal t_ia
         async for ph in source:
+            t_ia = t_ia or time.perf_counter() - t0
             texte.append(ph)
             await diffuser({"t": "jarvis", "texte": ph, "suite": len(texte) > 1})
             fabriques.put_nowait(asyncio.create_task(preparer_son(ph)))
@@ -2440,6 +2473,11 @@ async def dire_phrases(source) -> str:
                 break
             try:
                 wav = await tache
+                if not chrono_fait:
+                    chrono_fait = True
+                    total = time.perf_counter() - t0
+                    print(f"⏱️ PC — compréhension {ecoute:.1f} s, IA {t_ia:.1f} s, voix {total - t_ia:.1f} s "
+                          f"→ prêt à parler après {ecoute + total:.1f} s", flush=True)
                 if gen == _lecture["gen"]:
                     await jouer_son(wav, gen)
                 else:
@@ -2758,6 +2796,59 @@ async def gerer_routines_voix(q: str) -> str | None:
     return None
 
 
+# --- Réponses directes : les questions simples n'ont pas besoin de l'IA ---
+_QD = r"^\s*(?:(?:ok|hey|dis|salut)\W+)?(?:jarvis\W+)?"
+_QF = r"\s*(?:jarvis)?\s*[?!.]*\s*$"
+_QUAND = r"(?:\s+(?:pour\s+)?(?P<quand>aujourd.hui et demain|aujourd.hui|demain|maintenant|dehors))?"
+Q_HEURE = re.compile(_QD + r"(?:quelle heure (?:est[- ]il|il est)|il est quelle heure|c.est quoi l.heure)" + _QF, re.I)
+Q_RAPPELS = re.compile(_QD + r"(?:(?:quels sont|c.est quoi|lis(?:[- ]moi)?|montre(?:[- ]moi)?)\s+)?mes rappels" + _QF, re.I)
+Q_METEO = re.compile(_QD + r"(?:(?:quelle (?:est la )?|c.est quoi la |donne(?:[- ]moi)? la |la )?m[ée]t[ée]o|quel temps (?:fait[- ]il|il fait|va[- ]t[- ]il faire)|"
+                     r"(?:il )?fait combien|combien il fait)" + _QUAND + _QF, re.I)
+Q_HOCKEY = re.compile(_QD + r"(?:c.est quoi|quel est|donne(?:[- ]moi)?)\s+le (?:résultat|resultat|score) (?:du canadien|des canadiens|du ch)" + _QF, re.I)
+
+
+def meteo_parlee(w: dict, quand: str = "") -> str:
+    def jour(j: dict) -> str:
+        pluie = f", {j['pluie']} % de risque de précipitations" if j.get("pluie") else ""
+        return f"{j['nom']}, {j['ciel']}, entre {j['min']} et {j['max']} degrés{pluie}."
+
+    quand = (quand or "").lower()
+    if quand == "demain":
+        return jour(w["jours"][1])
+    texte = f"Il fait {w['temp']} degrés à {w['ville']}, ressenti {w['ressenti']}, {w['ciel']}."
+    if quand in ("maintenant", "dehors"):
+        return texte
+    return " ".join([texte, *(jour(j) for j in w["jours"][:1 if quand.startswith("aujourd") and "demain" not in quand else 2])])
+
+
+async def reponse_directe(question: str) -> str | None:
+    """Heure, rappels, météo, score du Canadien : répondu tout de suite avec les vraies données. None sinon."""
+    s = load_settings()
+    texte = None
+    try:
+        if Q_HEURE.match(question):
+            texte = f"Il est {fmt_hour(datetime.now().astimezone())}."
+        elif Q_RAPPELS.match(question):
+            items = load_reminders()
+            texte = ("Voici vos rappels. " + " ".join(f"{fmt_when(datetime.fromisoformat(r['when'])).capitalize()} : {r['what']}."
+                                                      for r in items[:8])) if items else "Vous n'avez aucun rappel."
+            if items and not s.get("majordome"):
+                texte = texte.replace("vos rappels", "tes rappels", 1)
+            elif not items and not s.get("majordome"):
+                texte = "Tu n'as aucun rappel."
+        elif s.get("lat") and (m := Q_METEO.match(question)):
+            texte = meteo_parlee(await _avec_cache("meteo_brute", 600, weather_data, s), m.group("quand"))
+        elif s.get("equipe", "MTL") and Q_HOCKEY.match(question):
+            texte = nhl_texte(await _avec_cache("hockey", 120, nhl_info, s.get("equipe", "MTL")))
+    except Exception as exc:  # noqa: BLE001
+        print(f"Réponse directe impossible ({exc}), je passe par l'IA.", flush=True)
+        return None
+    if texte:  # gardé dans la conversation, pour que « et après-demain ? » soit compris
+        history[conversation_id()].append({"role": "user", "content": question})
+        history[conversation_id()].append({"role": "assistant", "content": texte})
+    return texte or None
+
+
 async def intention(question: str) -> str | None:
     """Les commandes directes (stop, courriels, PC, trajets, rappels, mémoire, listes). None sinon → l'IA répond."""
     if MOTS_STOP.match(question):
@@ -2783,6 +2874,8 @@ async def intention(question: str) -> str | None:
         return await creer_brouillon(m, ecrire=True)
     if (m := REPONDRE_SEUL.match(question)) and not re.search(r"\b(question|moi|ça|ca|cela|ceci)\b", m.group("qui") or "", re.I):
         return await demander_reponse((m.group("qui") or "").strip() or None)
+    if (r := await reponse_directe(question)) is not None:
+        return r
     if (r := await gerer_routine(question)) is not None:
         return r
     if (r := await gerer_routines_voix(question)) is not None:
@@ -4344,6 +4437,7 @@ class SessionMicro:
                     self.mode = "capture"
                     self.audio = bytearray()
                     self.parle, self.t_debut = False, now
+                    await self.lancer(charger_ia())
                     await changer_etat("ecoute")
                 else:
                     return
@@ -4352,7 +4446,7 @@ class SessionMicro:
                 if not self.parle:
                     self.parle, self.t_parole = True, now
                 self.t_dernier_son = now
-            fin_phrase = self.parle and now - self.t_dernier_son > 1.2 and now - self.t_parole > 0.4
+            fin_phrase = self.parle and now - self.t_dernier_son > SILENCE_FIN and now - self.t_parole > 0.4
             trop_long = now - self.t_debut > 25
             rien = not self.parle and now - self.t_debut > 7
             if rien:
@@ -4366,6 +4460,7 @@ class SessionMicro:
         self.mode = "capture"
         self.audio = bytearray()
         self.parle, self.t_debut = False, time.time()
+        await self.lancer(charger_ia())  # si l'IA s'était endormie, elle se réveille pendant qu'on parle
         await changer_etat("ecoute")
         await self.envoyer({"t": "reveil"})
         if bip:
@@ -4374,6 +4469,7 @@ class SessionMicro:
     async def traiter_audio(self, pcm: bytes) -> None:
         import wave
 
+        t0 = time.perf_counter()
         await changer_etat("pense")
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "phrase.wav")
@@ -4382,26 +4478,27 @@ class SessionMicro:
                 w.setsampwidth(2)
                 w.setframerate(16000)
                 w.writeframes(pcm)
-            question = await asyncio.to_thread(transcribe, path)
+            question = await asyncio.to_thread(transcribe, path, True)
+        ecoute = time.perf_counter() - t0
         if not question:
             await diffuser({"t": "jarvis", "texte": "Je n'ai pas compris, pouvez-vous répéter ?"})
             await speak_on_pc("Je n'ai pas compris, pouvez-vous répéter ?", wait=True)
             await self.apres_reponse()
             return
-        await self.traiter_texte(question)
+        await self.traiter_texte(question, ecoute)
 
-    async def traiter_texte(self, question: str) -> None:
+    async def traiter_texte(self, question: str, ecoute: float = 0.0) -> None:
         self.mode = "traitement"
         await diffuser({"t": "moi", "texte": question})
         await changer_etat("pense")
         try:
             r = await intention(question)
-            if r is not None:
+            if r is not None and MOTS_STOP.match(question):
                 await diffuser({"t": "jarvis", "texte": r})
-                if not MOTS_STOP.match(question):
-                    await speak_on_pc(r, wait=True)
+            elif r is not None:
+                await dire_phrases(phrases(_un_morceau(r)), ecoute)
             else:
-                await dire_phrases(ask_jarvis_stream(conversation_id(), question))
+                await dire_phrases(ask_jarvis_stream(conversation_id(), question), ecoute)
         except Exception as exc:  # noqa: BLE001
             msg = f"L'IA ne répond pas ({exc})."
             await diffuser({"t": "erreur", "texte": msg})
@@ -4640,10 +4737,7 @@ def build_web_app():
         try:
             if _jeu["actif"] or ia_en_pause():
                 return
-            await asyncio.to_thread(whisper)
-            async with httpx.AsyncClient(timeout=120) as client:
-                await client.post(f"{OLLAMA}/api/generate",
-                                  json={"model": await pick_model(client), "keep_alive": garder_ia()})
+            await asyncio.gather(asyncio.to_thread(whisper), charger_ia())
         except Exception as exc:  # noqa: BLE001
             print(f"Préchauffage (auto) : {exc}", flush=True)
 
