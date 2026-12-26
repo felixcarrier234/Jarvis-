@@ -2456,6 +2456,67 @@ HUB: set = set()
 _etat = {"v": "repos", "parle": 0}
 
 
+# ---------------------------------------------------------------------------
+# Garder l'ordinateur éveillé pendant que Jarvis est ouvert (l'écran, lui, peut s'éteindre)
+# ---------------------------------------------------------------------------
+
+_eveil: dict = {"proc": None, "t": 0.0, "vu": 0.0, "tel": 0.0, "ok": False}
+EVEIL_DUREE = 600  # chaque demande à Windows dure 10 min puis s'arrête seule : rien ne traîne si Jarvis plante
+
+
+def doit_rester_eveille(now: float) -> bool:
+    """Oui si la fenêtre Jarvis du PC est ouverte (ou fermée depuis moins d'une minute : rechargement),
+    ou si le téléphone a parlé à Jarvis dans la dernière demi-heure."""
+    if HUB:
+        _eveil["vu"] = now
+    return bool(load_settings().get("anti_veille", True)) and (now - _eveil["vu"] < 60 or now - _eveil["tel"] < 1800)
+
+
+def _demander_eveil() -> subprocess.Popen:
+    import base64
+
+    script = ("$t = Add-Type -PassThru -Namespace J -Name E -MemberDefinition "
+              "'[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint f);'\n"
+              "if ($t::SetThreadExecutionState([uint32]2147483649) -eq 0) { exit 3 }\n"  # CONTINUOUS | SYSTEM_REQUIRED
+              f"Start-Sleep -Seconds {EVEIL_DUREE}\n")
+    return subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                             base64.b64encode(script.encode("utf-16-le")).decode()],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            cwd="/mnt/c" if os.path.isdir("/mnt/c") else None)
+
+
+def tour_eveil(now: float) -> None:
+    proc, voulu = _eveil["proc"], doit_rester_eveille(now)
+    vivant = proc is not None and proc.poll() is None
+    if voulu and (not vivant or now - _eveil["t"] > EVEIL_DUREE - 60):
+        if proc is not None and not vivant and now - _eveil["t"] < 60:
+            if _eveil["ok"] or not _eveil.get("averti"):
+                print("Anti-veille : Windows a refusé la demande, je réessaie.", flush=True)
+            _eveil.update(ok=False, averti=True)
+        _eveil.update(proc=_demander_eveil(), t=now)
+        if vivant:
+            proc.terminate()  # la nouvelle demande a pris le relais
+    elif voulu and not _eveil["ok"] and now - _eveil["t"] >= 15:
+        _eveil["ok"] = True
+        print("☕ Jarvis est ouvert : l'ordinateur ne se mettra pas en veille.", flush=True)
+    elif not voulu and proc is not None:
+        if vivant:
+            proc.terminate()
+        _eveil.update(proc=None, ok=False)
+        print("💤 Jarvis est fermé : l'ordinateur peut se remettre en veille.", flush=True)
+
+
+async def anti_veille() -> None:
+    if not shutil.which("powershell.exe"):
+        return
+    while True:
+        try:
+            await asyncio.to_thread(tour_eveil, time.time())
+        except Exception as exc:  # noqa: BLE001
+            print(f"Anti-veille : {exc}", flush=True)
+        await asyncio.sleep(20)
+
+
 async def diffuser(msg: dict) -> None:
     for ws in list(HUB):
         try:
@@ -3856,6 +3917,7 @@ PAGE_AUTO = r"""<!doctype html>
   <h2>Connexion</h2>
   <div class="bloc">
     <div class="rang"><span>Délai jusqu'au PC</span><b class="chiffres" id="ping">–</b></div>
+    <div class="rang"><span>PC gardé éveillé<small>Quand Jarvis est ouvert dessus</small></span><b id="eveil">–</b></div>
     <div class="rang"><span>Dernière réponse<small id="chrono">Posez une question pour voir</small></span></div>
     <button class="rang" id="effacer"><span>Effacer la discussion<small>Sur ce téléphone seulement</small></span></button>
   </div>
@@ -4028,7 +4090,8 @@ const fermerSujetBase = fermerSujet; fermerSujet = h => { fermerSujetBase(h); ma
 
 /* ---------- Infos : on montre tout de suite les dernières connues, puis les fraîches ---------- */
 let listes = { 'épicerie': [], 'tâches': [] }, listeVue = 'épicerie';
-function recevoir(d) { if (d.listes) { listes = d.listes; dessinerListes(); }
+function recevoir(d) { $('eveil').textContent = d.eveille == null ? '–' : d.eveille ? 'Oui' : 'Non';
+  if (d.listes) { listes = d.listes; dessinerListes(); }
   $('cTemp').textContent = d.meteo ? Math.round(d.meteo.temp) + '°' : ''; }
 try { const v = JSON.parse(garde('jarvis-infos') || 'null'); if (v && Date.now() - v.t < 12 * 3600e3) { derniereInfos = v.d; remplirCartes(v.d); recevoir(v.d); } } catch (e) {}
 async function chargerInfos() {
@@ -4937,6 +5000,7 @@ def build_web_app():
             # Depuis le téléphone (Tailscale) : seulement la page de l'auto, et avec la clé secrète.
             if request.path not in pages_auto or not cle_auto_valide(request):
                 return web.Response(status=403, text="Accès refusé (clé manquante ou incorrecte). Rouvre le lien complet donné par : jarvis_voix.py auto")
+            _eveil["tel"] = time.time()
         if request.method == "POST" and request.headers.get("X-Jarvis") != "1":
             return web.Response(status=403, text="Accès refusé")
         return await handler(request)
@@ -5109,6 +5173,7 @@ def build_web_app():
         o = cache_infos["o"]
         out = {"heure": o.get("heure"), "agenda": o.get("agenda", []), "rappels": o.get("rappels", []),
                "hockey": o.get("hockey"), "nouvelles": o.get("nouvelles", []), "alertes": o.get("alertes", []),
+               "eveille": _eveil["ok"],
                "listes": {"épicerie": [], "tâches": [], **listes()}}
         if "meteo" in o:
             out["meteo"] = o["meteo"]
@@ -5277,6 +5342,7 @@ def main() -> None:
     async def post_init(app) -> None:
         tasks.append(asyncio.create_task(watcher(app)))
         await start_web()
+        tasks.append(asyncio.create_task(anti_veille()))
         tasks.append(asyncio.create_task(prechauffer()))
         if load_settings().get("pc_voice") and load_settings().get("son_demarrage", True):
             async def bonjour():
