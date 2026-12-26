@@ -1334,6 +1334,38 @@ async def gerer_brouillon(question: str) -> str | None:
 
 
 # ---------------------------------------------------------------------------
+# Prix de l'or (gold-api.com, gratuit) : indicatif, pas pour passer des ordres
+# ---------------------------------------------------------------------------
+
+OR = HOME / "or.json"
+
+
+def prix_or() -> dict:
+    """Prix de l'once d'or en dollars US + variation depuis le plus vieux relevé des dernières 24 h."""
+    r = httpx.get("https://api.gold-api.com/price/XAU", timeout=10, follow_redirects=True)
+    r.raise_for_status()
+    d = r.json()
+    prix, now = float(d["price"]), time.time()
+    maj = datetime.fromisoformat(d["updatedAt"].replace("Z", "+00:00")).astimezone()
+    points = [p for p in _load(OR, []) if now - p[0] < 86400]
+    if not points or now - points[-1][0] >= 300:
+        points.append([round(now), round(prix, 2)])
+        _save(OR, points)
+    ref = points[0] if now - points[0][0] >= 600 else None
+    return {"prix": round(prix, 2), "maj": fmt_hour(maj), "vieux": now - maj.timestamp() > 3600,
+            "ecart": round(prix - ref[1], 2) if ref else None, "pct": round((prix / ref[1] - 1) * 100, 2) if ref else None,
+            "depuis": fmt_when(datetime.fromtimestamp(ref[0]).astimezone()) if ref else "",
+            "points": [p[1] for p in points][-60:] + [round(prix, 2)]}
+
+
+def or_parle(d: dict) -> str:
+    texte = f"L'once d'or est à {d['prix']:.0f} dollars américains"
+    if d["ecart"]:
+        texte += f", en {'hausse' if d['ecart'] > 0 else 'baisse'} de {abs(d['ecart']):.0f} dollars depuis {d['depuis']}"
+    return texte + (f". Dernière mise à jour à {d['maj']}." if d["vieux"] else ".")
+
+
+# ---------------------------------------------------------------------------
 # Contrôler l'ordinateur (Windows) — seulement des actions d'une liste connue
 # ---------------------------------------------------------------------------
 
@@ -1397,6 +1429,38 @@ def ouvrir(cible: str) -> None:
     r = powershell(f"Start-Process {_ps_str(cible)}")
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout).strip().splitlines()[0] if (r.stderr or r.stdout).strip() else "échec")
+
+
+FENETRE_JARVIS = """$ErrorActionPreference='Stop'
+Add-Type -Namespace J -Name W -MemberDefinition '[DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c,string t); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);'
+$h=[J.W]::FindWindow('Chrome_WidgetWin_1','Jarvis')
+"""
+
+# Boutons « Mon PC » du téléphone : seulement ces actions, rien d'autre.
+ACTIONS_PC = {
+    "lecture": (lambda: touche("lecture"), "Lecture / pause"), "suivante": (lambda: touche("suivante"), "Chanson suivante"),
+    "precedente": (lambda: touche("precedente"), "Chanson précédente"), "monter": (lambda: touche("monter", 3), "Volume monté"),
+    "baisser": (lambda: touche("baisser", 3), "Volume baissé"), "muet": (lambda: touche("muet"), "Son coupé ou rétabli"),
+    "verrouiller": (lambda: _ps_ok("rundll32.exe user32.dll,LockWorkStation"), "PC verrouillé"),
+    "spotify": (lambda: ouvrir("spotify:"), "Spotify ouvert"), "youtube": (lambda: ouvrir("https://www.youtube.com"), "YouTube ouvert"),
+    "ouvrir_jarvis": (lambda: _ps_ok(FENETRE_JARVIS + "if ($h -eq [IntPtr]::Zero) { Start-Process msedge '--app=http://localhost:"
+                                     + str(WEB_PORT) + "' }"), "Jarvis ouvert sur le PC"),
+    "fermer_jarvis": (lambda: _ps_ok(FENETRE_JARVIS + "if ($h -ne [IntPtr]::Zero) { [void][J.W]::PostMessage($h,16,[IntPtr]::Zero,[IntPtr]::Zero) }"),
+                      "Fenêtre Jarvis fermée"),
+}
+
+
+def _ps_ok(script: str) -> None:
+    import base64
+
+    if not shutil.which("powershell.exe"):
+        raise RuntimeError("le contrôle de l'ordinateur ne marche que sous Windows")
+    code = base64.b64encode(("$ProgressPreference='SilentlyContinue'\n" + script).encode("utf-16-le")).decode()
+    r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", code],
+                       capture_output=True, text=True, errors="replace", timeout=30, stdin=subprocess.DEVNULL,
+                       cwd="/mnt/c" if os.path.isdir("/mnt/c") else None)
+    if r.returncode != 0:
+        raise RuntimeError(((r.stderr or r.stdout).strip().splitlines() or ["échec"])[0])
 
 
 async def controle_pc(q: str) -> str | None:
@@ -2266,8 +2330,34 @@ def whisper():
     return _whisper
 
 
-def transcribe(path: str, rapide: bool = False) -> str:
-    segments, _ = whisper().transcribe(path, language="fr",
+def _vocabulaire() -> str:
+    """Mots que la reconnaissance vocale doit savoir écrire (noms propres, termes de Jarvis)."""
+    noms = [n for n in listes() if n not in ("épicerie", "tâches")][:10]
+    return ", ".join(["Jarvis", "Canadien de Montréal", "XAUUSD", "prix de l'or", "épicerie", "agenda", "courriels",
+                      "rappelle-moi", "Spotify", load_settings().get("city_label") or "Québec", *noms]) + "."
+
+
+def nettoyer_son(path: str) -> str:
+    """Son du téléphone : enlève le grondement de l'auto et remonte les voix basses. Retourne l'original si ça échoue."""
+    out = path + ".propre.wav"
+    try:
+        subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", path, "-af",
+                        "highpass=f=100,lowpass=f=7600,dynaudnorm=f=200:g=9:m=12", "-ac", "1", "-ar", "16000", out],
+                       check=True, timeout=20)
+        return out
+    except Exception as exc:  # noqa: BLE001
+        print(f"Nettoyage du son impossible : {exc}", flush=True)
+        return path
+
+
+def transcrire_telephone(path: str) -> str:
+    texte = transcribe(nettoyer_son(path), vocabulaire=_vocabulaire())
+    # Sur un son presque vide, le modèle peut recopier les mots suggérés : on l'ignore.
+    return "" if texte and len(texte) > 12 and texte.strip(" .") in _vocabulaire() else texte
+
+
+def transcribe(path: str, rapide: bool = False, vocabulaire: str | None = None) -> str:
+    segments, _ = whisper().transcribe(path, language="fr", initial_prompt=vocabulaire,
                                        beam_size=1 if rapide or _whisper_info["appareil"] == "processeur" else 5,
                                        vad_filter=True, condition_on_previous_text=False)
     return " ".join(seg.text.strip() for seg in segments).strip()
@@ -2807,6 +2897,10 @@ Q_METEO = re.compile(_QD + r"(?:(?:quelle (?:est la )?|c.est quoi la |donne(?:[-
 Q_HOCKEY = re.compile(_QD + r"(?:c.est quoi|quel est|donne(?:[- ]moi)?)\s+le (?:résultat|resultat|score) (?:du canadien|des canadiens|du ch)" + _QF, re.I)
 
 
+Q_OR = re.compile(_QD + r"(?:(?:c.est quoi|quel est|donne(?:[- ]moi)?|où est|ou est|combien vaut|à combien est|a combien est)\s+)?"
+                  r"(?:le\s+)?(?:(?:prix|cours) (?:de l.or|du xau ?usd)|l.or|(?:le )?xau ?usd)(?:\s+(?:en ce moment|maintenant|aujourd.hui))?" + _QF, re.I)
+
+
 def meteo_parlee(w: dict, quand: str = "") -> str:
     def jour(j: dict) -> str:
         pluie = f", {j['pluie']} % de risque de précipitations" if j.get("pluie") else ""
@@ -2836,6 +2930,8 @@ async def reponse_directe(question: str) -> str | None:
                 texte = texte.replace("vos rappels", "tes rappels", 1)
             elif not items and not s.get("majordome"):
                 texte = "Tu n'as aucun rappel."
+        elif Q_OR.match(question):
+            texte = or_parle(await _avec_cache("or", 45, prix_or))
         elif s.get("lat") and (m := Q_METEO.match(question)):
             texte = meteo_parlee(await _avec_cache("meteo_brute", 600, weather_data, s), m.group("quand"))
         elif s.get("equipe", "MTL") and Q_HOCKEY.match(question):
@@ -3608,92 +3704,191 @@ PAGE_AUTO = r"""<!doctype html>
 <meta name="theme-color" content="#03070f">
 <title>Jarvis</title>
 <style>
-  :root { --bg:#03070f; --text:#d8f6ff; --muted:#6f9bb0; --cyan:#3fd8ff; --amber:#ffb547; --red:#ff6b6b;
-          --white:#e9fdff; --panel:#06131fcc; --line:#14394d; }
+  :root { --bg:#060b12; --text:#e6f3f9; --muted:#93acba; --cyan:#4fd6ff; --amber:#ffb547; --red:#ff7b7b; --vert:#4fe0a0;
+          --white:#ffffff; --panel:#0f1a26; --panel2:#162433; --line:#1d2f40; --nav:84px; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
-  html { background:var(--bg); } html, body { margin:0; min-height:100%; }
-  body { background:radial-gradient(ellipse at 50% 28%, #0a2740 0%, var(--bg) 60%); background-attachment:fixed; color:var(--text);
-         font:15px/1.4 -apple-system, "SF Pro Text", system-ui, sans-serif; user-select:none; -webkit-user-select:none;
-         padding:calc(env(safe-area-inset-top) + 6px) 14px calc(env(safe-area-inset-bottom) + 10px); }
-  body::before { content:""; position:fixed; inset:0; pointer-events:none; opacity:.22; z-index:0;
-         background:repeating-linear-gradient(0deg, transparent 0 3px, #0d3a4f33 3px 4px); }
-  .page { position:relative; z-index:1; max-width:560px; margin:0 auto; display:flex; flex-direction:column; gap:12px; }
-  .mono { font-family:ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric:tabular-nums; }
-  header { display:flex; justify-content:space-between; align-items:flex-start; padding-top:6px; }
-  .logo { font-weight:600; letter-spacing:.4em; font-size:17px; color:var(--cyan); text-shadow:0 0 14px #3fd8ffaa; }
-  .systeme { margin-top:5px; font-size:10px; letter-spacing:.22em; color:var(--muted); text-transform:uppercase; display:flex; align-items:center; gap:6px; }
-  .point { width:7px; height:7px; border-radius:50%; background:#555; box-shadow:0 0 0 0 transparent; }
-  .point.ok { background:#38e08c; box-shadow:0 0 8px #38e08c; } .point.ko { background:var(--red); box-shadow:0 0 8px var(--red); }
-  .horloge { text-align:right; }
-  .horloge b { font-size:30px; font-weight:300; color:var(--white); letter-spacing:.04em; line-height:1; }
-  .horloge div { margin-top:4px; color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.15em; }
-
-  .scene { position:relative; display:flex; justify-content:center; }
-  #reacteur { width:min(78vw, 330px); aspect-ratio:1; border:none; background:none; padding:0; cursor:pointer; position:relative; transition:transform .2s cubic-bezier(.3,1.8,.5,1); }
-  #reacteur:active { transform:scale(.95); }
-  #reacteur canvas { width:100%; height:100%; display:block; }
-  .lecture { position:absolute; font-size:9px; letter-spacing:.18em; color:var(--muted); text-transform:uppercase; line-height:1.5; }
-  .lecture b { display:block; color:var(--cyan); font-size:12px; font-weight:500; letter-spacing:.08em; }
-  .lg { left:0; top:8%; } .ld { right:0; top:8%; text-align:right; } .lgb { left:0; bottom:6%; } .ldb { right:0; bottom:6%; text-align:right; }
-
-  #statut { text-align:center; color:var(--cyan); letter-spacing:.32em; font-size:12px; text-transform:uppercase; min-height:1.3em; margin-top:-4px; }
-  body.pense #statut { color:var(--amber); } body.erreur #statut { color:var(--red); }
-  #chrono { text-align:center; font-size:10px; letter-spacing:.08em; color:#4f7b8f; min-height:1.2em; margin-top:-6px; }
-  #transcription { text-align:center; color:var(--muted); font-size:14px; min-height:1.3em; padding:0 10px; }
-
+  html { background:var(--bg); -webkit-text-size-adjust:100%; } html, body { margin:0; min-height:100%; }
+  body { color:var(--text); font:16px/1.4 -apple-system, "SF Pro Text", system-ui, sans-serif; user-select:none; -webkit-user-select:none;
+         background:radial-gradient(120% 60% at 50% -10%, #10324a 0%, transparent 70%) no-repeat var(--bg); }
+  button { font:inherit; color:inherit; } svg.ic { width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; display:block; }
+  .chiffres { font-variant-numeric:tabular-nums; }
 /*DYN_CSS*/
-  #journal { display:flex; flex-direction:column; gap:7px; max-height:30vh; overflow-y:auto; }
-  .bulle { max-width:90%; padding:8px 12px; border-radius:3px 12px 12px 12px; background:var(--panel); border:1px solid var(--line);
-           font-size:14px; white-space:pre-wrap; animation:entre .25s ease-out; user-select:text; -webkit-user-select:text; }
-  .bulle.moi { align-self:flex-end; border-radius:12px 3px 12px 12px; background:#0b2236cc; border-color:#1d4f66; color:#bfe9f7; }
-  .bulle.erreur { border-color:var(--amber); color:var(--amber); }
-  .bulle .qui { display:block; font-size:9px; letter-spacing:.22em; color:var(--muted); text-transform:uppercase; margin-bottom:2px; }
-  @keyframes entre { from { opacity:0; transform:translateY(6px); } }
+  /* Le téléphone garde les cartes partagées, en plus lisible */
+  .vue { max-width:560px; margin:0 auto; padding:calc(env(safe-area-inset-top) + 14px) 16px calc(var(--nav) + env(safe-area-inset-bottom) + 90px); }
+  .vue[hidden], #conduite[hidden], #barre[hidden] { display:none; }
+  .entete { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:16px; }
+  h1 { margin:0; font-size:28px; font-weight:700; letter-spacing:-.02em; line-height:1.15; color:var(--white); }
+  .sous { color:var(--muted); font-size:15px; margin-top:3px; } .sous::first-letter { text-transform:uppercase; }
+  .etatPc { display:flex; align-items:center; gap:7px; font-size:13px; color:var(--muted); background:var(--panel); border-radius:99px; padding:7px 12px; white-space:nowrap; margin-top:2px; }
+  .point { width:8px; height:8px; border-radius:50%; background:#66788a; } .point.ok { background:var(--vert); } .point.ko { background:var(--red); }
+  .rapides { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-bottom:12px; }
+  .rapides button { background:var(--panel2); border:0; border-radius:16px; padding:13px 6px 11px; font-size:14px; display:flex; flex-direction:column; align-items:center; gap:6px; min-height:72px; }
+  .rapides svg { color:var(--cyan); }
+  .grille { gap:10px; } .carte { border:0; border-radius:18px; padding:14px 15px 15px; min-height:112px; background-color:var(--panel); }
+  .carte .coin { display:none; } .carte.alerte { box-shadow:inset 0 0 0 1px #6a4a1c; }
+  .titre { font-size:14px; letter-spacing:0; text-transform:none; } .titre span:last-child { letter-spacing:0; }
+  .gros { font-size:32px; font-weight:600; letter-spacing:-.02em; } .gros small { font-size:14px; font-weight:400; letter-spacing:0; }
+  .ligne { font-size:15px; } .ligne.pale, .vide { font-size:13.5px; } .carte.large { min-height:0; }
+  #cNouvelles .ligne { white-space:normal; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; margin-top:8px; line-height:1.35; }
+  #hTexte { white-space:normal; }
+  #cMeteo { grid-column:1/-1; min-height:0; }
+  body:not(.repos) .saisie { visibility:hidden; }
+  #cOr .rangee { display:flex; align-items:flex-end; justify-content:space-between; gap:14px; } #cOr canvas { width:42%; height:44px; }
+  .hausse { color:var(--vert) !important; } .baisse { color:var(--red) !important; }
 
-  .commandes { display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; }
-  .commandes button { font:inherit; font-size:12px; letter-spacing:.08em; color:var(--text); background:var(--panel); border:1px solid var(--line);
-                      border-radius:999px; padding:11px 6px; cursor:pointer; }
-  .commandes button[aria-pressed="true"] { border-color:var(--cyan); color:var(--cyan); box-shadow:0 0 12px #3fd8ff33 inset; }
-  .note { text-align:center; font-size:10px; color:#3f6577; letter-spacing:.12em; text-transform:uppercase; }
+  /* Page d'un sujet, photos */
+  #sujet { background:var(--bg); z-index:30; padding-bottom:calc(var(--nav) + env(safe-area-inset-bottom) + 90px); }
+  .sTete { background:var(--bg); box-shadow:none; border-bottom:1px solid var(--line); }
+  .sTitre { font-size:19px !important; font-weight:600; letter-spacing:0 !important; text-transform:none; color:var(--white); text-shadow:none; }
+  .sBloc { border:0; border-radius:18px; padding:14px 15px; } .sBloc h3 { font-size:14px; letter-spacing:0; text-transform:none; } .sBloc h3 span { letter-spacing:0; }
+  .sRetour, .sSaisie button, .vBoutons a, .vBoutons button { font-size:15px; border:0; background:var(--panel2); padding:10px 15px; min-height:44px; }
+  .sSaisie input { font-size:16px; border:0; background:var(--panel2); border-radius:22px; padding:11px 16px; min-height:44px; }
+  #sMicro { display:none; } .sLigne, .sLien { font-size:15.5px; border-color:var(--line); } .sLien small { font-size:13px; }
+  .separateur { font-size:13px; letter-spacing:0; text-transform:none; } .photo { border:0; border-radius:14px; } .photo span { font-size:12px; } .photo i { font-size:11px; letter-spacing:0; text-transform:none; }
+  .sGros { font-weight:600; }
+
+  /* Discussion */
+  #journal { display:flex; flex-direction:column; gap:8px; }
+  .bulle { max-width:86%; padding:10px 14px; border-radius:18px 18px 18px 5px; background:var(--panel2); font-size:16px; white-space:pre-wrap;
+           overflow-wrap:anywhere; animation:entre .2s ease-out; user-select:text; -webkit-user-select:text; }
+  .bulle.moi { align-self:flex-end; border-radius:18px 18px 5px 18px; background:#0b5c7d; color:#fff; } .bulle.erreur { background:#3a2614; color:#ffd59a; }
+  .bulle .qui { display:none; } @keyframes entre { from { opacity:0; transform:translateY(6px); } }
+  .aide { color:var(--muted); font-size:15px; text-align:center; padding:26px 20px; } #journal:not(:empty) + .aide { display:none; }
+  .idees { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin-top:14px; } .idees button { background:var(--panel2); border:0; border-radius:99px; padding:11px 15px; font-size:15px; color:var(--text); }
+  .saisie { position:fixed; left:0; right:0; bottom:calc(var(--nav) + env(safe-area-inset-bottom)); padding:8px 16px; background:linear-gradient(transparent, var(--bg) 30%); z-index:20; }
+  .saisie .sSaisie { max-width:528px; margin:0 auto; } #vDiscussion { padding-bottom:calc(var(--nav) + env(safe-area-inset-bottom) + 160px); }
+
+  /* Listes, PC, réglages */
+  .segments { display:flex; background:var(--panel); border-radius:14px; padding:4px; margin-bottom:12px; } .segments button { flex:1; background:none; border:0; border-radius:11px; padding:10px 4px; min-height:42px; color:var(--muted); font-size:15px; }
+  .segments button[aria-pressed="true"] { background:var(--panel2); color:var(--white); font-weight:600; }
+  .bloc { background:var(--panel); border-radius:18px; padding:4px 16px; margin:12px 0; } .rang { display:flex; align-items:center; gap:12px; width:100%; min-height:54px; padding:8px 0; background:none; border:0; border-top:1px solid var(--line); text-align:left; }
+  .rang:first-child { border-top:0; } .rang > span:first-of-type { flex:1; } .rang small { display:block; color:var(--muted); font-size:13.5px; } .rang b { font-weight:500; color:var(--muted); }
+  .rond { width:26px; height:26px; border:2px solid #4b6679; border-radius:50%; flex:none; } .rang.fait .rond { background:var(--vert); border-color:var(--vert); } .rang.fait span { text-decoration:line-through; color:var(--muted); }
+  .bascule { width:50px; height:30px; border-radius:99px; background:#33475a; position:relative; flex:none; transition:background .2s; } .bascule::after { content:""; position:absolute; width:26px; height:26px; left:2px; top:2px; border-radius:50%; background:#fff; transition:transform .2s; }
+  [aria-pressed="true"] > .bascule { background:#1fa97a; } [aria-pressed="true"] > .bascule::after { transform:translateX(20px); }
+  .pc { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; } .pc button { background:var(--panel2); border:0; border-radius:18px; min-height:92px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; font-size:14px; }
+  .pc svg { color:var(--cyan); width:28px; height:28px; } .pc button:disabled { opacity:.5; } h2 { font-size:17px; margin:22px 0 10px; font-weight:600; color:var(--white); }
+  .jauge { height:10px; border-radius:9px; background:var(--panel2); overflow:hidden; margin:4px 0 14px; } .jauge i { display:block; height:100%; width:0; background:var(--vert); }
+
+  /* Barre du bas : le réacteur au centre, c'est le micro */
+  nav { position:fixed; left:0; right:0; bottom:0; z-index:45; background:#0a131d; border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom); }
+  nav > div { max-width:560px; margin:0 auto; height:var(--nav); display:grid; grid-template-columns:1fr 1fr 88px 1fr 1fr; align-items:center; }
+  nav .onglet { background:none; border:0; color:var(--muted); font-size:12px; display:flex; flex-direction:column; align-items:center; gap:4px; min-height:60px; justify-content:center; } nav .onglet[aria-current="page"] { color:var(--cyan); }
+  #placeNav { display:flex; justify-content:center; }
+  #reacteur { width:84px; height:84px; border:0; padding:0; border-radius:50%; position:relative; margin-top:-26px; background:#081320; box-shadow:0 0 0 5px #0a131d, 0 0 26px #2fbdf044; transition:transform .15s; }
+  #reacteur:active { transform:scale(.94); } #reacteur canvas { width:100%; height:100%; display:block; } #reacteur svg { position:absolute; inset:0; margin:auto; width:30px; height:30px; color:#04202c; stroke-width:2.2; }
+  body.pense #reacteur svg { opacity:0; }
+
+  /* Ce que Jarvis fait en ce moment */
+  #barre { position:fixed; left:12px; right:12px; bottom:calc(var(--nav) + env(safe-area-inset-bottom) + 24px); z-index:44; max-width:536px; margin:0 auto; background:#13283a; border-radius:20px; padding:13px 14px 13px 17px;
+           display:flex; gap:12px; align-items:center; box-shadow:0 10px 34px #000a; animation:entre .2s ease-out; }
+  #barre > div { flex:1; min-width:0; } #statut { font-weight:600; color:var(--cyan); min-height:1.4em; } body.pense #statut { color:var(--amber); } body.erreur #statut { color:var(--red); }
+  #transcription { font-size:15px; color:var(--text); max-height:6.6em; overflow-y:auto; } #transcription:empty { display:none; }
+  #stop { width:46px; height:46px; border-radius:50%; border:0; background:#24415a; display:grid; place-items:center; flex:none; } body.discussion #transcription { display:none; }
+  #toast { position:fixed; left:50%; top:calc(env(safe-area-inset-top) + 14px); transform:translate(-50%,-90px); background:#1d3a50; color:#fff; border-radius:99px; padding:11px 20px; z-index:80; transition:transform .25s; font-size:15px; max-width:90vw; text-align:center; visibility:hidden; } #toast.la { transform:translate(-50%,0); visibility:visible; }
+
+  /* Mode conduite */
+  #conduite { position:fixed; inset:0; z-index:60; background:#000; display:flex; flex-direction:column; padding:calc(env(safe-area-inset-top) + 10px) max(18px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 16px) max(18px, env(safe-area-inset-left)); }
+  .cHaut { display:flex; justify-content:space-between; align-items:center; } .cHaut b { font-size:46px; font-weight:600; letter-spacing:-.03em; line-height:1; } .cHaut span { font-size:26px; color:var(--muted); } .cHaut button { background:#1b2733; border:0; border-radius:16px; padding:0 20px; min-height:56px; font-size:18px; }
+  #placeConduite { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; container-type:size; } #placeConduite #reacteur { width:min(96cqw,96cqh,380px); height:min(96cqw,96cqh,380px); margin:0; box-shadow:none; background:none; } #placeConduite #reacteur svg { width:22%; height:22%; }
+  #cTexte { text-align:center; font-size:27px; font-weight:600; min-height:2.6em; line-height:1.3; display:flex; align-items:center; justify-content:center; padding:4px 0 10px; }
+  .cBoutons { display:grid; grid-template-columns:1fr 1fr; gap:12px; } .cBoutons button { min-height:78px; border-radius:20px; border:0; background:#1b2733; font-size:21px; font-weight:600; } .cBoutons .rouge { background:#5a2020; }
+  @media (orientation:landscape) and (max-height:520px) { #conduite { display:grid; grid-template-columns:1fr 1fr; grid-template-rows:auto 1fr auto; column-gap:22px; } #conduite[hidden] { display:none; } .cHaut { grid-column:1/-1; } #placeConduite { grid-row:2/4; } #cTexte { font-size:21px; } .cBoutons button { min-height:60px; font-size:18px; } }
 </style></head><body class="repos">
-<div class="page">
-<header>
-  <div><div class="logo">J.A.R.V.I.S.</div>
-       <div class="systeme"><span class="point" id="point"></span><span id="liaison">Connexion…</span></div></div>
-  <div class="horloge mono"><b id="heure">--:--</b><div id="date"></div></div>
-</header>
-
-<div class="scene">
-  <div class="lecture lg">Liaison<b class="mono" id="ping">— ms</b></div>
-  <div class="lecture ld">Mode<b id="mode">Veille</b></div>
-  <button id="reacteur" aria-label="Parler à Jarvis"><canvas id="toile"></canvas></button>
-  <div class="lecture lgb">Signal<b class="mono" id="signal">0 %</b></div>
-  <div class="lecture ldb">Échanges<b class="mono" id="compteur">0</b></div>
-</div>
-<div id="statut">Touchez le réacteur</div>
-<div id="transcription"></div>
-<div id="chrono" class="mono"></div>
-
+<main id="vAccueil" class="vue">
+  <div class="entete"><div><h1 id="salut">Bonjour</h1><div class="sous" id="date"></div></div>
+    <div class="etatPc"><span class="point" id="point"></span><span id="liaison">Connexion…</span></div></div>
+  <div class="rapides">
+    <button class="dyn" id="bConduite"><i data-i="auto"></i>Conduite</button>
+    <button class="dyn" data-vue="pc"><i data-i="pc"></i>Mon PC</button>
+    <button class="dyn" id="recap"><i data-i="recap"></i>Récap</button>
+  </div>
 <!--CARTES-->
+</main>
 
-<div id="journal" aria-live="polite"></div>
+<main id="vDiscussion" class="vue" hidden>
+  <div class="entete"><h1>Discussion</h1></div>
+  <div id="journal" aria-live="polite"></div>
+  <div class="aide">Touchez le réacteur pour parler, ou écrivez ici.
+    <div class="idees"><button>Quel est le prix de l'or ?</button><button>Quels sont mes rappels ?</button><button>Montre-moi des photos de Québec</button></div></div>
+  <div class="saisie"><form class="sSaisie" id="ecrireForm"><input id="ecrireTexte" placeholder="Écrire à Jarvis" autocomplete="off" enterkeyhint="send"><button class="dyn">Envoyer</button></form></div>
+</main>
 
-<div class="commandes">
-  <button id="recap" class="dyn">📋 Récap</button>
-  <button id="conv" class="dyn" aria-pressed="true">💬 Suivi</button>
-  <button id="stop" class="dyn">■ Silence</button>
-</div>
-<div class="note">Touchez une carte pour ouvrir sa page · « Montre-moi des photos de… »</div>
-</div>
+<main id="vListes" class="vue" hidden>
+  <div class="entete"><h1>Mes listes</h1></div>
+  <div class="segments" id="lNoms"></div>
+  <form class="sSaisie" id="lForm"><input id="lTexte" placeholder="Ajouter…" autocomplete="off" enterkeyhint="done"><button class="dyn">Ajouter</button></form>
+  <div class="bloc" id="lItems"></div>
+</main>
+
+<main id="vPc" class="vue" hidden>
+  <div class="entete"><h1>Mon PC</h1></div>
+  <h2 style="margin-top:0">Musique et son</h2>
+  <div class="pc">
+    <button class="dyn" data-pc="precedente"><i data-i="prec"></i>Précédente</button><button class="dyn" data-pc="lecture"><i data-i="lire"></i>Lecture / pause</button><button class="dyn" data-pc="suivante"><i data-i="suiv"></i>Suivante</button>
+    <button class="dyn" data-pc="baisser"><i data-i="moins"></i>Moins fort</button><button class="dyn" data-pc="muet"><i data-i="muet"></i>Muet</button><button class="dyn" data-pc="monter"><i data-i="plus"></i>Plus fort</button>
+  </div>
+  <h2>Ouvrir et fermer</h2>
+  <div class="pc">
+    <button class="dyn" data-pc="ouvrir_jarvis"><i data-i="pc"></i>Ouvrir Jarvis</button><button class="dyn" data-pc="fermer_jarvis"><i data-i="croix"></i>Fermer Jarvis</button><button class="dyn" data-pc="verrouiller"><i data-i="cadenas"></i>Verrouiller</button>
+    <button class="dyn" data-pc="spotify"><i data-i="note"></i>Spotify</button><button class="dyn" data-pc="youtube"><i data-i="lire"></i>YouTube</button>
+  </div>
+</main>
+
+<main id="vReglages" class="vue" hidden>
+  <div class="entete"><h1>Réglages</h1></div>
+  <h2 style="margin-top:0">Votre voix</h2>
+  <div class="bloc">
+    <button class="rang" id="conv"><span>Conversation continue<small>Jarvis réécoute après sa réponse</small></span><i class="bascule"></i></button>
+  </div>
+  <div class="sous" style="margin:14px 0 6px">Où êtes-vous d'habitude ?</div>
+  <div class="segments" data-regle="bruit"><button data-v="calme">Calme</button><button data-v="normal">Normal</button><button data-v="bruyant">Bruyant</button></div>
+  <div class="sous" style="margin:14px 0 6px">Attente quand vous arrêtez de parler</div>
+  <div class="segments" data-regle="pause"><button data-v="500">Courte</button><button data-v="750">Normale</button><button data-v="1300">Longue</button></div>
+  <div class="bloc"><button class="rang" id="testMicro"><span>Tester le micro<small id="testTexte">Parlez : la barre doit bouger</small></span><b id="testEtat">Démarrer</b></button><div class="jauge"><i id="testNiveau"></i></div></div>
+  <h2>Connexion</h2>
+  <div class="bloc">
+    <div class="rang"><span>Délai jusqu'au PC</span><b class="chiffres" id="ping">–</b></div>
+    <div class="rang"><span>Dernière réponse<small id="chrono">Posez une question pour voir</small></span></div>
+    <button class="rang" id="effacer"><span>Effacer la discussion<small>Sur ce téléphone seulement</small></span></button>
+  </div>
+</main>
+
+<div id="barre" hidden><div><div id="statut" role="status"></div><div id="transcription"></div></div><button id="stop" aria-label="Arrêter Jarvis"><i data-i="stop"></i></button></div>
+
+<nav><div>
+  <button class="onglet" data-vue="accueil"><i data-i="accueil"></i>Accueil</button>
+  <button class="onglet" data-vue="discussion"><i data-i="bulle"></i>Discussion</button>
+  <div id="placeNav"><button id="reacteur" aria-label="Parler à Jarvis"><canvas id="toile"></canvas><i data-i="micro"></i></button></div>
+  <button class="onglet" data-vue="photos"><i data-i="photo"></i>Photos</button>
+  <button class="onglet" data-vue="reglages"><i data-i="regler"></i>Réglages</button>
+</div></nav>
+
+<section id="conduite" hidden aria-label="Mode conduite">
+  <div class="cHaut"><b class="chiffres" id="heure"></b><span id="cTemp"></span><button id="cQuitter">Quitter</button></div>
+  <div id="placeConduite"></div>
+  <div id="cTexte">Touchez le cercle et parlez</div>
+  <div class="cBoutons"><button data-dire="Quelle météo pour aujourd'hui ?">Météo</button><button data-dire="Qu'est-ce que j'ai à mon agenda aujourd'hui ?">Agenda</button>
+    <button data-dire="Quels sont mes rappels ?">Rappels</button><button class="rouge" id="cStop">Silence</button></div>
+</section>
+<div id="toast" role="status"></div>
 <script>
+const ICONES = { accueil:'M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z', bulle:'M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z',
+  photo:'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM3 16l5-5 5 5 3-3 5 5M16 9h.01', regler:'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
+  micro:'M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4', auto:'M5 11l2-5h10l2 5M4 11h16v6H4zM6 17v2M18 17v2M7.5 14h.01M16.5 14h.01', pc:'M4 5h16v11H4zM9 20h6M12 16v4',
+  recap:'M7 4h10v16H7zM10 8h4M10 12h4M10 16h2', stop:'M7 7h10v10H7z', croix:'M6 6l12 12M18 6L6 18', cadenas:'M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3', note:'M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z',
+  lire:'M8 5l11 7-11 7z', suiv:'M6 5l9 7-9 7zM18 5v14', prec:'M18 5l-9 7 9 7zM6 5v14', moins:'M4 10v4h4l5 4V6L8 10zM16 12h5', plus:'M4 10v4h4l5 4V6L8 10zM16 12h5M18.5 9.5v5', muet:'M4 10v4h4l5 4V6L8 10zM16 10l5 4M21 10l-5 4' };
+document.querySelectorAll('[data-i]').forEach(e => { e.outerHTML = `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONES[e.dataset.i]}"/></svg>`; });
 /*CARTES_JS*/
 const $ = id => document.getElementById(id);
-const libelles = { repos:'Touchez le réacteur', ecoute:'Je vous écoute', suivi:'Je vous écoute', pense:'Analyse en cours', parle:'Réponse', erreur:'Liaison perdue' };
-const modes = { repos:'Veille', ecoute:'Écoute', suivi:'Écoute', pense:'Calcul', parle:'Parole', erreur:'Erreur' };
+const libelles = { repos:'', ecoute:'Je vous écoute', suivi:'Je vous écoute encore', pense:'Je réfléchis', parle:'Jarvis répond', erreur:'Pas de réponse' };
 let CLE = new URLSearchParams(location.search).get('cle') || '';
 try { if (CLE) localStorage.setItem('jarvis-cle', CLE); else CLE = localStorage.getItem('jarvis-cle') || ''; } catch (e) {}
 let etat = 'repos', flux = null, ctx = null, analyseur = null, enreg = null, morceaux = [], minuterie = null, verrou = null;
-let niveauMicro = 0, echanges = 0, conversation = true;
+let niveauMicro = 0, conversation = true, vue = 'accueil', enConduite = false;
+const regles = { bruit: 'normal', pause: '750' };
+const garde = (cle, v) => { try { if (v === undefined) return localStorage.getItem(cle); localStorage.setItem(cle, v); } catch (e) {} return null; };
+for (const k in regles) regles[k] = garde('jarvis-' + k) || regles[k];
 try { conversation = localStorage.getItem('jarvis-auto-conv') !== 'non'; } catch (e) {}
 const lecteur = new Audio(); lecteur.playsInline = true;
 const SILENCE = 'data:audio/mpeg;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjYwLjE2LjEwMAAAAAAAAAAAAAAA//NwwAAAAAAAAAAAAEluZm8AAAAPAAAABgAAAykAWlpaWlpaWlpaWlpaWlpaWnt7e3t7e3t7e3t7e3t7e3t7nJycnJycnJycnJycnJycnL29vb29vb29vb29vb29vb293t7e3t7e3t7e3t7e3t7e3t7/////////////////////AAAAAExhdmM2MC4zMQAAAAAAAAAAAAAAACQCowAAAAAAAAMpso+sIAAAAAAAAAAAAAAAAAD/80DEAAAAA0gAAAAATEFNRTMuMTAwVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQsRbAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQMSkAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NCxKMAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NAxKQAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/80LEowAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU=';
@@ -3703,11 +3898,13 @@ const entetes = extra => Object.assign({ 'X-Jarvis': '1', 'X-Jarvis-Cle': CLE },
 const toile = $('toile'), g = toile.getContext('2d');
 function taille() { const r = toile.getBoundingClientRect(), d = window.devicePixelRatio || 1; toile.width = r.width * d; toile.height = r.height * d; }
 window.addEventListener('resize', taille); taille();
-let lisse = 0;
+let lisse = 0, derniereImage = 0;
 function couleur(a) { return etat === 'pense' ? `rgba(255,181,71,${a})` : etat === 'erreur' ? `rgba(255,107,107,${a})` : etat === 'parle' ? `rgba(200,248,255,${a})` : `rgba(63,216,255,${a})`; }
 function arc(r, debut, fin, larg, a) { g.beginPath(); g.arc(0, 0, r, debut, fin); g.lineWidth = larg; g.strokeStyle = couleur(a); g.stroke(); }
 function dessiner(ms) {
-  const t = ms / 1000, W = toile.width, R = W / 2;
+  requestAnimationFrame(dessiner);
+  if (document.hidden || ms - derniereImage < (etat === 'repos' ? 50 : 15)) return; derniereImage = ms;   // ménage la pile
+  const t = ms / 1000, W = toile.width, R = W / 2, petit = !enConduite;
   let cible = 0.04 + 0.03 * Math.sin(t * 1.6);
   if (etat === 'ecoute' || etat === 'suivi') cible = Math.min(1, niveauMicro * 9);
   else if (etat === 'parle') cible = 0.35 + 0.3 * Math.abs(Math.sin(t * 7.3) * Math.sin(t * 3.1 + 1));
@@ -3718,6 +3915,10 @@ function dessiner(ms) {
   // halo
   const h = g.createRadialGradient(0, 0, 0, 0, 0, R);
   h.addColorStop(0, couleur(0.18 + lisse * 0.35)); h.addColorStop(1, couleur(0)); g.fillStyle = h; g.fillRect(-R, -R, W, W);
+  if (petit) {   // dans la barre du bas : anneau + cœur, assez simple pour rester net
+    g.save(); g.rotate(t * 0.25 * vit); for (let i = 0; i < 3; i++) { const a = i / 3 * Math.PI * 2; arc(R * 0.86, a, a + Math.PI * 2 / 3 - 0.35, R * 0.07, 0.9); } g.restore();
+    g.beginPath(); g.arc(0, 0, R * (0.6 + lisse * 0.14), 0, Math.PI * 2); g.fillStyle = couleur(0.95); g.fill(); return;
+  }
   // graduations extérieures
   g.save(); g.rotate(t * 0.05 * vit);
   for (let i = 0; i < 120; i++) { const a = i / 120 * Math.PI * 2, long = i % 10 === 0 ? 0.06 : 0.025;
@@ -3740,44 +3941,108 @@ function dessiner(ms) {
     const l = R * (0.03 + lisse * 0.16 * (0.3 + bruit));
     g.beginPath(); g.moveTo(Math.cos(a) * R * 0.58, Math.sin(a) * R * 0.58); g.lineTo(Math.cos(a) * (R * 0.58 + l), Math.sin(a) * (R * 0.58 + l));
     g.lineWidth = Math.max(2, R * 0.018); g.lineCap = 'round'; g.strokeStyle = couleur(0.45 + lisse * 0.5); g.stroke(); }
-  // anneau intérieur + triangle façon réacteur
   arc(R * 0.5, 0, Math.PI * 2, 1.5, 0.7);
-  g.save(); g.rotate(-t * 0.15 * vit); g.beginPath();
-  for (let i = 0; i < 3; i++) { const a = i / 3 * Math.PI * 2 - Math.PI / 2; g[i ? 'lineTo' : 'moveTo'](Math.cos(a) * R * 0.42, Math.sin(a) * R * 0.42); }
-  g.closePath(); g.lineWidth = R * 0.02; g.strokeStyle = couleur(0.55); g.stroke(); g.restore();
   // cœur lumineux
   const rc = R * (0.3 + lisse * 0.07), c = g.createRadialGradient(0, 0, 0, 0, 0, rc);
   c.addColorStop(0, 'rgba(255,255,255,1)'); c.addColorStop(0.35, couleur(0.95)); c.addColorStop(0.75, couleur(0.35)); c.addColorStop(1, couleur(0));
   g.fillStyle = c; g.beginPath(); g.arc(0, 0, rc, 0, Math.PI * 2); g.fill();
-  $('signal').textContent = Math.round(lisse * 100) + ' %';
-  requestAnimationFrame(dessiner);
 }
 requestAnimationFrame(dessiner);
 
 /* ---------- Affichage ---------- */
-function horloge() { const d = new Date();
-  $('heure').textContent = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+function horloge() { const d = new Date(), h = d.getHours();
+  $('heure').textContent = h + ':' + String(d.getMinutes()).padStart(2, '0');
+  $('salut').textContent = h < 5 ? 'Bonne nuit' : h < 12 ? 'Bon matin' : h < 18 ? 'Bon après-midi' : 'Bonsoir';
   $('date').textContent = d.toLocaleDateString('fr-CA', { weekday:'long', day:'numeric', month:'long' }); }
 setInterval(horloge, 1000); horloge();
-function changeEtat(v) { const avant = etat; etat = v; document.body.className = v; taper($('statut'), libelles[v] || v); $('mode').textContent = modes[v] || v;
-  if (v !== avant && (v === 'ecoute' || v === 'parle')) balayer(); if ((v === 'repos' || v === 'erreur') && !sujetOuvert) finCarte(); }
-function bulle(texte, qui) {
+function majClasses() { document.body.className = etat + (vue === 'discussion' && !sujetOuvert ? ' discussion' : ''); }
+function changeEtat(v) { etat = v; majClasses(); $('statut').textContent = libelles[v] || ''; $('barre').hidden = v === 'repos';
+  if (v === 'ecoute' || v === 'suivi') $('transcription').textContent = '';
+  if (enConduite) $('cTexte').textContent = libelles[v] || 'Touchez le cercle et parlez';
+  $('reacteur').setAttribute('aria-label', v === 'ecoute' || v === 'suivi' ? 'Envoyer ma question' : v === 'parle' ? 'Couper Jarvis' : 'Parler à Jarvis');
+  if ((v === 'repos' || v === 'erreur') && !sujetOuvert) finCarte(); }
+let fil = []; try { fil = JSON.parse(garde('jarvis-fil') || '[]'); } catch (e) {}
+function enBas() { if (vue === 'discussion' && !sujetOuvert) window.scrollTo(0, 1e6); }
+function bulle(texte, qui, ancien) {
   const p = document.createElement('div'); p.className = 'bulle ' + qui;
-  const q = document.createElement('span'); q.className = 'qui'; q.textContent = qui === 'moi' ? 'Vous' : qui === 'erreur' ? 'Système' : 'Jarvis';
+  const q = document.createElement('span'); q.className = 'qui'; q.textContent = qui === 'moi' ? 'Vous' : 'Jarvis';
   p.append(q, document.createTextNode(texte)); $('journal').appendChild(p);
-  while ($('journal').children.length > 12) $('journal').firstChild.remove();
-  $('journal').scrollTop = 1e6;
+  if (qui === 'moi') p.onclick = () => corriger(texte);   // mal compris ? on touche sa phrase pour la corriger
+  while ($('journal').children.length > 60) $('journal').firstChild.remove();
+  if (!ancien) { if (qui !== 'erreur') { fil.push([texte, qui]); garderFil(); } enBas(); }
 }
+function garderFil() { fil = fil.slice(-40); garde('jarvis-fil', JSON.stringify(fil)); }
+function corriger(texte) { if (sujetOuvert) { $('sTexte').value = texte; $('sTexte').focus(); } else { montrer('discussion'); $('ecrireTexte').value = texte; $('ecrireTexte').focus(); } }
+fil.forEach(([t, q]) => bulle(t, q, true));
+let tToast; function toast(t) { $('toast').textContent = t; $('toast').classList.add('la'); clearTimeout(tToast); tToast = setTimeout(() => $('toast').classList.remove('la'), 2600); }
 function majConv() { $('conv').setAttribute('aria-pressed', conversation); }
-function liaison(ok, ms) { $('point').className = 'point ' + (ok ? 'ok' : 'ko'); $('liaison').textContent = ok ? 'Systèmes en ligne' : 'PC injoignable';
+function liaison(ok, ms) { $('point').className = 'point ' + (ok ? 'ok' : 'ko'); $('liaison').textContent = ok ? 'PC connecté' : 'PC injoignable';
   if (ms != null) $('ping').textContent = ms + ' ms'; }
 
+/* ---------- Menu ---------- */
+// La page d'un sujet doit s'ouvrir depuis n'importe quel onglet, pas seulement l'accueil.
+['balayage', 'sujet', 'visionneuse'].forEach(i => document.body.appendChild($(i)));
+const vues = { accueil:'vAccueil', discussion:'vDiscussion', listes:'vListes', pc:'vPc', reglages:'vReglages' };
+function montrer(v) {
+  if (v === 'photos') { if (!sujetOuvert || sujetOuvert !== 'photos') { ouvrirSujet({ id: '', titre: 'Photos' }); sujetOuvert = 'photos'; } }
+  else { if (sujetOuvert) fermerSujet(false); vue = v; for (const k in vues) $(vues[k]).hidden = k !== v; window.scrollTo(0, 0); enBas(); }
+  majOnglets(); majClasses(); if (v !== 'reglages') finTest();
+}
+function majOnglets() { const actif = sujetOuvert === 'photos' ? 'photos' : ['listes', 'pc'].includes(vue) || sujetOuvert ? 'accueil' : vue;
+  document.querySelectorAll('nav .onglet').forEach(b => b.dataset.vue === actif ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')); }
+document.querySelectorAll('[data-vue]').forEach(b => b.addEventListener('click', () => montrer(b.dataset.vue)));
+const fermerSujetBase = fermerSujet; fermerSujet = h => { fermerSujetBase(h); majOnglets(); majClasses(); };
+
+/* ---------- Infos : on montre tout de suite les dernières connues, puis les fraîches ---------- */
+let listes = { 'épicerie': [], 'tâches': [] }, listeVue = 'épicerie';
+function recevoir(d) { if (d.listes) { listes = d.listes; dessinerListes(); }
+  $('cTemp').textContent = d.meteo ? Math.round(d.meteo.temp) + '°' : ''; }
+try { const v = JSON.parse(garde('jarvis-infos') || 'null'); if (v && Date.now() - v.t < 12 * 3600e3) { derniereInfos = v.d; remplirCartes(v.d); recevoir(v.d); } } catch (e) {}
 async function chargerInfos() {
   const t0 = performance.now();
-  try { await infosJarvis(entetes()); liaison(true, Math.round(performance.now() - t0)); } catch (e) { liaison(false); }
+  fetch('/reveil', { method: 'POST', headers: entetes(), credentials: 'same-origin' }).then(r => { if (r.ok) liaison(true, Math.round(performance.now() - t0)); }).catch(() => {});
+  try { const d = await infosJarvis(entetes()); if (d.erreur) throw new Error(d.erreur); liaison(true); recevoir(d); garde('jarvis-infos', JSON.stringify({ t: Date.now(), d })); }
+  catch (e) { liaison(false); }
 }
-chargerInfos(); setInterval(chargerInfos, 5 * 60 * 1000);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { garderEcranAllume(); chargerInfos(); } });
+let or = null;
+async function chargerOr() {
+  try { const r = await fetch('/or', { headers: entetes(), credentials: 'same-origin' }), d = await r.json(); if (d.erreur) throw new Error(d.erreur); or = d;
+    $('oPrix').textContent = d.prix.toLocaleString('fr-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' $'; $('oMaj').textContent = d.maj;
+    const e = $('oEcart'); e.className = 'ligne pale ' + (d.ecart > 0 ? 'hausse' : d.ecart < 0 ? 'baisse' : '');
+    e.textContent = d.ecart == null ? 'US l\'once' : `${d.ecart > 0 ? '▲ +' : d.ecart < 0 ? '▼ ' : ''}${d.ecart.toLocaleString('fr-CA')} $ (${d.pct.toLocaleString('fr-CA')} %)`;
+    courbe($('oCourbe'), d.points, d.ecart >= 0);
+  } catch (e) { if (!or) { $('oPrix').textContent = '–'; $('oEcart').textContent = 'Prix indisponible'; } }
+}
+function courbe(c, pts, monte) { const d = devicePixelRatio || 1, W = c.width = c.clientWidth * d, H = c.height = c.clientHeight * d, x = c.getContext('2d'); if (pts.length < 4 || !W) return;
+  const a = Math.min(...pts), b = Math.max(...pts) - a || 1; x.beginPath(); pts.forEach((v, i) => x[i ? 'lineTo' : 'moveTo'](4 + i / (pts.length - 1) * (W - 8), H - 4 - (v - a) / b * (H - 8)));
+  x.strokeStyle = monte ? '#4fe0a0' : '#ff7b7b'; x.lineWidth = 2 * d; x.lineJoin = 'round'; x.stroke(); }
+const detailsBase = details;
+details = (id, d) => id !== 'cOr' ? detailsBase(id, d) : !or ? '<div class="vide">Prix indisponible.</div>' :
+  `<div class="sGros">${$('oPrix').textContent} <small class="pale">US l'once</small></div><div class="${$('oEcart').className}">${esc($('oEcart').textContent)}</div>
+   <div class="vide">${or.depuis ? 'Variation depuis ' + esc(or.depuis) + '. ' : ''}Mis à jour à ${esc(or.maj)}. Prix indicatif : vérifiez sur votre plateforme avant de trader.</div>`;
+chargerInfos(); chargerOr(); setInterval(() => { if (!document.hidden) chargerInfos(); }, 5 * 60 * 1000); setInterval(() => { if (!document.hidden) chargerOr(); }, 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (enConduite) garderEcranAllume(); chargerInfos(); chargerOr(); } else finTest(); });
+
+/* ---------- Listes ---------- */
+function dessinerListes() {
+  const n = (listes['épicerie'] || []).length, t = (listes['tâches'] || []).length;
+  $('liTexte').textContent = n || t ? `${n} à l'épicerie · ${t} tâche${t > 1 ? 's' : ''}` : 'Rien pour l\'instant';
+  $('lNoms').innerHTML = Object.keys(listes).map(k => `<button data-l="${esc(k)}" aria-pressed="${k === listeVue}">${esc(k[0].toUpperCase() + k.slice(1))}${listes[k].length ? ' ' + listes[k].length : ''}</button>`).join('');
+  const l = listes[listeVue] || []; $('lItems').innerHTML = l.length ? '' : '<div class="vide" style="padding:14px 0">Cette liste est vide.</div>';
+  l.forEach(x => { const b = document.createElement('button'); b.className = 'rang'; b.innerHTML = `<i class="rond"></i><span>${esc(x)}</span>`;
+    b.onclick = () => { b.classList.add('fait'); b.disabled = true; setTimeout(() => changerListe('retirer', x), 350); }; $('lItems').appendChild(b); });
+}
+async function changerListe(action, item) {
+  try { const r = await fetch('/liste', { method: 'POST', headers: entetes({ 'Content-Type': 'application/json' }), body: JSON.stringify({ nom: listeVue, action, item }), credentials: 'same-origin' }), d = await r.json();
+    if (!d.listes) throw new Error(d.erreur || r.status); listes = d.listes; } catch (e) { toast('Pas enregistré : le PC ne répond pas'); if (action === 'ajouter') $('lTexte').value = item; } dessinerListes(); }
+$('lNoms').onclick = e => { const b = e.target.closest('[data-l]'); if (b) { listeVue = b.dataset.l; dessinerListes(); } };
+$('lForm').onsubmit = e => { e.preventDefault(); const t = $('lTexte').value.trim(); if (t) { $('lTexte').value = ''; changerListe('ajouter', t); } };
+dessinerListes();
+
+/* ---------- Mon PC ---------- */
+document.querySelectorAll('[data-pc]').forEach(b => b.onclick = async () => { b.disabled = true;
+  try { const r = await fetch('/pc', { method: 'POST', headers: entetes({ 'Content-Type': 'application/json' }), body: JSON.stringify({ action: b.dataset.pc }), credentials: 'same-origin' }), d = await r.json(); toast(d.ok || 'Ça n\'a pas marché : ' + d.erreur); }
+  catch (e) { toast('Le PC ne répond pas'); } b.disabled = false; });
 
 /* ---------- Son et micro ---------- */
 function bip(freq = 880, duree = 0.12) {
@@ -3791,13 +4056,14 @@ async function preparer(micro = true) {
   // Pendant un toucher (règle de Safari pour le son et le micro).
   if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
   if (ctx.state === 'suspended') await ctx.resume();
+  if (micro && flux && !flux.getAudioTracks().some(t => t.readyState === 'live')) flux = null;   // iPhone a coupé le micro (appel, veille)
   if (!lecteur.dataset.ok) { lecteur.src = SILENCE; try { await lecteur.play(); } catch (e) {} lecteur.dataset.ok = '1'; }
   if (micro && !flux) {
-    flux = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    flux = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
     analyseur = ctx.createAnalyser(); analyseur.fftSize = 1024;
     ctx.createMediaStreamSource(flux).connect(analyseur);
   }
-  garderEcranAllume();
+  if (enConduite) garderEcranAllume();
 }
 function typeAudio() {
   for (const t of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'])
@@ -3808,26 +4074,28 @@ function niveau() {
   const d = new Uint8Array(analyseur.fftSize); analyseur.getByteTimeDomainData(d);
   let s = 0; for (const v of d) { const x = (v - 128) / 128; s += x * x; } return Math.sqrt(s / d.length);
 }
+let verifier = null;   // vérifie le son à intervalle régulier pendant l'écoute
 function ecouter(suivi = false) {
-  clearInterval(minuterie); morceaux = []; $('transcription').textContent = '';
-  const type = typeAudio();
-  enreg = new MediaRecorder(flux, type ? { mimeType: type } : undefined);
-  enreg.ondataavailable = e => { if (e.data.size) morceaux.push(e.data); };
-  enreg.onstop = envoyerAudio;
-  enreg.start(250);
-  changeEtat(suivi ? 'suivi' : 'ecoute'); if (!suivi) bip();
-  // Bruit de fond mesuré au début (moteur, route), puis fin de phrase après 0,9 s de silence.
-  let fond = 0, n = 0, parle = false, dernierSon = 0; const debut = Date.now();
+  finTest(); clearInterval(minuterie); morceaux = [];
+  const type = typeAudio(), monEnreg = new MediaRecorder(flux, Object.assign({ audioBitsPerSecond: 96000 }, type ? { mimeType: type } : {}));
+  enreg = monEnreg; monEnreg.ondataavailable = e => { if (e.data.size && enreg === monEnreg) morceaux.push(e.data); };
+  monEnreg.onstop = () => { if (enreg === monEnreg) envoyerAudio(); };
+  monEnreg.start(250); changeEtat(suivi ? 'suivi' : 'ecoute');
+  if (!suivi) { bip(); fetch('/reveil', { method: 'POST', headers: entetes(), credentials: 'same-origin' }).catch(() => {}); }
+  // Bruit de fond = les moments les plus calmes des 3 dernières secondes : ni le bip ni la voix ne le faussent.
+  const [mini, facteur] = { calme: [0.007, 2.2], normal: [0.012, 2.4], bruyant: [0.02, 2] }[regles.bruit] || [0.012, 2.4], pause = Number(regles.pause) || 750;
+  let recents = [], parle = 0, dernierSon = 0; const debut = Date.now();
   minuterie = setInterval(() => {
     const v = niveau(), t = Date.now() - debut; niveauMicro = v;
-    if (t < 400) { fond = (fond * n + v) / (++n); return; }
-    const seuil = Math.max(0.02, fond * 2.5);
-    if (v > seuil) { parle = true; dernierSon = Date.now(); }
-    if ((parle && Date.now() - dernierSon > 900) || t > 20000 || (!parle && t > (suivi ? 6000 : 8000))) {
-      clearInterval(minuterie); niveauMicro = 0; enreg._parle = parle; enreg.stop();
-    }
+    if (t < 220) return;   // le bip
+    recents.push(v); if (recents.length > 50) recents.shift();
+    const fond = [...recents].sort((a, b) => a - b)[Math.floor(recents.length * 0.1)], seuil = Math.max(mini, Math.min(fond * facteur, 0.09));
+    if (v > seuil) { parle++; dernierSon = Date.now(); }
+    const aParle = parle >= 3;
+    if ((aParle && Date.now() - dernierSon > pause) || t > 20000 || (!aParle && t > (suivi ? 6000 : 8000))) finirEcoute(aParle);
   }, 60);
 }
+function finirEcoute(envoyer) { clearInterval(minuterie); niveauMicro = 0; if (enreg && enreg.state === 'recording') { enreg._parle = envoyer; enreg.stop(); } }
 let jeton = 0;   // change à chaque nouvelle question ou « silence » : les vieilles réponses s'arrêtent
 async function lireFlux(r, monJeton) {
   if (r.status === 403) throw new Error('accès refusé : rouvrez le lien complet avec la clé');
@@ -3846,13 +4114,13 @@ async function lireFlux(r, monJeton) {
         if (!ligne || monJeton !== jeton) continue;
         const d = JSON.parse(ligne);
         if (d.t === 'fin' && d.temps) { const t = d.temps, f = x => x == null ? '–' : String(x).replace('.', ',');
-          $('chrono').textContent = `Compréhension ${f(t.ecoute)} s · IA ${f(t.ia)} s · Voix ${f(t.voix)} s`; }
-        if (d.t === 'photos') afficherPhotos(d.q);
-        if (d.t === 'question') { question = d.v; if (question) { bulle(question, 'moi'); $('transcription').textContent = '« ' + question + ' »'; } }
+          $('chrono').textContent = `Écoute ${f(t.ecoute)} s · réflexion ${f(t.ia)} s · voix ${f(t.voix)} s`; }
+        if (d.t === 'photos' && !enConduite) { afficherPhotos(d.q); majOnglets(); }
+        if (d.t === 'question') { question = d.v; if (question) { bulle(question, 'moi'); $('transcription').textContent = '« ' + question + ' »'; if (enConduite) $('cTexte').textContent = '« ' + question + ' »'; } }
         else if (d.t === 'phrase') {
           texte += (texte ? ' ' : '') + d.texte;
-          if (!bulleJ) { bulle(d.texte, 'jarvis'); bulleJ = $('journal').lastChild; } else bulleJ.lastChild.textContent = texte;
-          $('journal').scrollTop = 1e6; file.push(d);
+          if (!bulleJ) { bulle(d.texte, 'jarvis'); bulleJ = $('journal').lastChild; } else { bulleJ.lastChild.textContent = texte; if (fil.length) fil[fil.length - 1][0] = texte; }
+          enBas(); file.push(d);
         }
         if (reveil) { reveil(); reveil = null; }
       }
@@ -3862,10 +4130,10 @@ async function lireFlux(r, monJeton) {
   while (monJeton === jeton) {
     if (!file.length) { if (fini) break; await new Promise(ok => reveil = ok); continue; }
     if (etat !== 'parle') changeEtat('parle');
-    const d = file.shift(); await dire(d.texte, d.audio, true);
+    const d = file.shift(); $('transcription').textContent = d.texte; if (enConduite) $('cTexte').textContent = d.texte.length > 110 ? d.texte.slice(0, 107) + '…' : d.texte; await dire(d.texte, d.audio, true);
   }
   await lecture.catch(() => {});
-  if (monJeton === jeton) { $('compteur').textContent = ++echanges; liaison(true); }
+  if (monJeton === jeton) { liaison(true); garderFil(); }
   return { question };
 }
 async function envoyerAudio() {
@@ -3887,7 +4155,7 @@ async function demander(texte) {
     if (monJeton === jeton) changeEtat('repos');
   } catch (e) { if (monJeton === jeton) echec(e); }
 }
-function echec(e) { bulle('Jarvis ne répond pas (' + e.message + '). Le PC est-il allumé ?', 'erreur'); liaison(false); changeEtat('erreur'); setTimeout(() => etat === 'erreur' && changeEtat('repos'), 4000); }
+function echec(e) { const m = 'Jarvis ne répond pas. Le PC est-il allumé ?'; bulle(m + ' (' + e.message + ')', 'erreur'); setTimeout(() => { $('transcription').textContent = m; }); liaison(false); changeEtat('erreur'); setTimeout(() => etat === 'erreur' && changeEtat('repos'), 4000); }
 function dire(texte, audio, garderEtat) {
   if (!garderEtat) changeEtat('parle');
   return new Promise(fin => {
@@ -3911,21 +4179,44 @@ $('reacteur').onclick = async () => {
   try {
     await preparer();
     if (etat === 'parle') { arreter(); return; }
-    if (etat === 'ecoute' || etat === 'suivi') { arreter(); return; }
+    if (etat === 'ecoute' || etat === 'suivi') { finirEcoute(true); return; }   // re-toucher = « j'ai fini », on envoie tout de suite
     if (etat === 'pense') return;
     ecouter();
-  } catch (e) { bulle('Micro refusé : Réglages → Safari → Micro → Autoriser. (' + e.message + ')', 'erreur'); }
+  } catch (e) { toast('Micro refusé. Allez dans Réglages → Safari → Micro → Autoriser.'); }
 };
 brancherCartes(q => { if (etat !== 'pense') demander(q); }, entetes());
 $('stop').onclick = arreter;
-$('conv').onclick = () => { conversation = !conversation; try { localStorage.setItem('jarvis-auto-conv', conversation ? 'oui' : 'non'); } catch (e) {} majConv(); };
+$('cStop').onclick = arreter;
+$('conv').onclick = () => { conversation = !conversation; garde('jarvis-auto-conv', conversation ? 'oui' : 'non'); majConv(); };
 $('recap').onclick = async () => {
+  const monJeton = ++jeton;
   try { await preparer(false); arreterSon(); changeEtat('pense');
-    const r = await fetch('/recap', { method: 'POST', headers: entetes({ 'Content-Type': 'application/json' }), body: '{}', credentials: 'same-origin' });
-    const d = await r.json(); bulle('📋 ' + (d.reponse || ''), 'jarvis'); await dire(d.reponse, d.audio); changeEtat('repos');
-  } catch (e) { echec(e); }
+    const r = await fetch('/recap', { method: 'POST', headers: entetes({ 'Content-Type': 'application/json' }), body: '{}', credentials: 'same-origin' }), d = await r.json();
+    if (monJeton !== jeton) return; bulle(d.reponse || '', 'jarvis'); changeEtat('parle'); $('transcription').textContent = d.reponse || ''; await dire(d.reponse, d.audio, true); if (monJeton === jeton) changeEtat('repos');
+  } catch (e) { if (monJeton === jeton) echec(e); }
 };
-majConv();
+$('ecrireForm').onsubmit = e => { e.preventDefault(); const t = $('ecrireTexte').value.trim(); if (t && etat !== 'pense') { $('ecrireTexte').value = ''; $('ecrireTexte').blur(); demander(t); } };
+document.querySelectorAll('.idees button').forEach(b => b.onclick = () => demander(b.textContent));
+$('cListes').onclick = () => montrer('listes');
+
+/* ---------- Réglages ---------- */
+function majRegles() { document.querySelectorAll('[data-regle]').forEach(s => s.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', regles[s.dataset.regle] === b.dataset.v))); }
+document.querySelectorAll('[data-regle]').forEach(s => s.onclick = e => { const b = e.target.closest('[data-v]'); if (b) { regles[s.dataset.regle] = b.dataset.v; garde('jarvis-' + s.dataset.regle, b.dataset.v); majRegles(); } });
+let essai = null;
+function finTest() { if (!essai) return; clearInterval(essai); essai = null; $('testEtat').textContent = 'Démarrer'; $('testNiveau').style.width = 0; }
+$('testMicro').onclick = async () => { if (essai) { finTest(); return; } if (etat !== 'repos') return;
+  try { await preparer(); let max = 0; $('testEtat').textContent = 'Arrêter'; $('testTexte').textContent = 'Parlez normalement…';
+    essai = setInterval(() => { const v = niveau(); max = Math.max(max * 0.985, v); $('testNiveau').style.width = Math.min(100, v * 500) + '%';
+      $('testTexte').textContent = max > 0.05 ? 'Votre voix est bien captée' : max > 0.012 ? 'Voix faible : approchez-vous ou choisissez « Calme »' : 'Je n\'entends rien pour l\'instant'; }, 60);
+  } catch (e) { toast('Micro refusé. Allez dans Réglages → Safari → Micro → Autoriser.'); } };
+let effacerPret = 0; $('effacer').onclick = () => { if (Date.now() - effacerPret > 4000) { effacerPret = Date.now(); toast('Touchez encore pour effacer'); return; } effacerPret = 0; fil = []; garderFil(); $('journal').innerHTML = ''; toast('Discussion effacée'); };
+
+/* ---------- Mode conduite ---------- */
+function conduire(oui) { enConduite = oui; $('conduite').hidden = !oui; $(oui ? 'placeConduite' : 'placeNav').appendChild($('reacteur')); taille();
+  if (oui) { if (sujetOuvert) fermerSujet(false); garderEcranAllume(); $('cTexte').textContent = libelles[etat] || 'Touchez le cercle et parlez'; } else if (verrou) { verrou.release().catch(() => {}); verrou = null; } }
+$('bConduite').onclick = () => conduire(true); $('cQuitter').onclick = () => conduire(false);
+document.querySelectorAll('[data-dire]').forEach(b => b.onclick = () => { if (etat !== 'pense') demander(b.dataset.dire); });
+majConv(); majRegles(); majOnglets();
 </script></body></html>
 """
 
@@ -4269,6 +4560,15 @@ def _avec_partage(page: str) -> str:
 
 PAGE = _avec_partage(PAGE)
 PAGE_AUTO = _avec_partage(PAGE_AUTO)
+PAGE_AUTO = PAGE_AUTO.replace('  <div class="carte dyn" id="cAgenda"', '''  <div class="carte dyn large" id="cOr" data-titre="Or (XAUUSD)" data-q="Quel est le prix de l'or ?">
+    <div class="titre"><span>Or (XAUUSD)</span><span id="oMaj"></span></div>
+    <div class="rangee"><div><div class="gros chiffres" id="oPrix">–</div><div class="ligne pale" id="oEcart"></div></div><canvas id="oCourbe"></canvas></div>
+  </div>
+  <div class="carte dyn" id="cListes">
+    <div class="titre"><span>Mes listes</span><span></span></div>
+    <div class="ligne" id="liTexte" style="white-space:normal;margin-top:8px"></div>
+  </div>
+  <div class="carte dyn" id="cAgenda"''', 1)
 
 
 
@@ -4322,13 +4622,34 @@ def configurer_auto() -> None:
     print("Clé perdue ou partagée par erreur ? Relance avec :  jarvis_voix.py auto nouvelle\n")
 
 
+_voix_cache: dict = {}
+
+
 async def tts_base64(text: str) -> str | None:
     import base64
 
+    s = load_settings()
+    cle = (text, s.get("voice"), s.get("voice_rate"), s.get("voice_pitch"), s.get("voice_effect"))
+    if cle in _voix_cache:
+        return _voix_cache[cle]
     try:
-        with tempfile.TemporaryDirectory() as tmp:
-            mp3 = await synth(text, os.path.join(tmp, "r.mp3"))
-            return base64.b64encode(Path(mp3).read_bytes()).decode()
+        if s.get("voice_effect"):
+            with tempfile.TemporaryDirectory() as tmp:
+                son = Path(await synth(text, os.path.join(tmp, "r.mp3"), s)).read_bytes()
+        else:
+            import edge_tts
+
+            son = b""
+            async for m in edge_tts.Communicate(text, s.get("voice") or VOICE, rate=s.get("voice_rate", "+0%"),
+                                                pitch=s.get("voice_pitch", "+0Hz")).stream():
+                if m["type"] == "audio":
+                    son += m["data"]
+            if not son:
+                raise RuntimeError("aucun son reçu")
+        _voix_cache[cle] = base64.b64encode(son).decode()
+        while len(_voix_cache) > 60:
+            _voix_cache.pop(next(iter(_voix_cache)))
+        return _voix_cache[cle]
     except Exception as exc:  # noqa: BLE001
         print(f"Voix (page) indisponible, le navigateur parlera à la place : {exc}", flush=True)
         return None
@@ -4571,7 +4892,7 @@ def build_web_app():
     from aiohttp import web
 
     allowed_hosts = {f"localhost:{WEB_PORT}", f"127.0.0.1:{WEB_PORT}", f"[::1]:{WEB_PORT}"}
-    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos"}
+    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc"}
 
     @web.middleware
     async def securite(request, handler):
@@ -4724,7 +5045,7 @@ def build_web_app():
             with tempfile.TemporaryDirectory() as tmp:
                 path = os.path.join(tmp, "micro" + ext)
                 Path(path).write_bytes(data)
-                question = await asyncio.to_thread(transcribe, path, True)
+                question = await asyncio.to_thread(transcrire_telephone, path)
         return await reponse_flux(request, question, time.perf_counter() - t1)
 
     async def ecrire_flux(request):
@@ -4754,7 +5075,8 @@ def build_web_app():
                 return web.json_response({"erreur": str(exc)})
         o = cache_infos["o"]
         out = {"heure": o.get("heure"), "agenda": o.get("agenda", []), "rappels": o.get("rappels", []),
-               "hockey": o.get("hockey"), "nouvelles": o.get("nouvelles", []), "alertes": o.get("alertes", [])}
+               "hockey": o.get("hockey"), "nouvelles": o.get("nouvelles", []), "alertes": o.get("alertes", []),
+               "listes": {"épicerie": [], "tâches": [], **listes()}}
         if "meteo" in o:
             out["meteo"] = o["meteo"]
         if "courriels" in o:
@@ -4765,6 +5087,44 @@ def build_web_app():
                                            "quand": m.get("quand", ""), "important": m.get("categorie") == "important"}
                                           for m in c[:10]]}
         return web.json_response(out)
+
+    async def reveil(request):
+        """On commence à parler au téléphone : l'IA se réveille pendant ce temps."""
+        t = asyncio.create_task(prechauffer_auto())
+        _bg_tasks.add(t)
+        t.add_done_callback(_bg_tasks.discard)
+        return web.json_response({"ok": True})
+
+    async def cours_or(request):
+        try:
+            return web.json_response(await _avec_cache("or", 45, prix_or))
+        except Exception as exc:  # noqa: BLE001
+            return web.json_response({"erreur": str(exc)})
+
+    async def liste(request):
+        """Ajoute ou retire un article d'une liste (page du téléphone)."""
+        b = await request.json()
+        nom, item = str(b.get("nom", ""))[:40], re.sub(r"\s+", " ", str(b.get("item", ""))).strip()[:120]
+        data = {"épicerie": [], "tâches": [], **listes()}
+        if nom not in data or not item or b.get("action") not in ("ajouter", "retirer"):
+            return web.json_response({"erreur": "demande invalide"}, status=400)
+        if b["action"] == "retirer":
+            data[nom] = [x for x in data[nom] if x != item]
+        elif _sans_accents(item) not in map(_sans_accents, data[nom]):
+            data[nom].append(item)
+        _save(LISTES, data)
+        return web.json_response({"listes": data})
+
+    async def pc(request):
+        """Boutons « Mon PC » : une action de la liste ACTIONS_PC, jamais une commande libre."""
+        action = ACTIONS_PC.get(str((await request.json()).get("action", "")))
+        if not action:
+            return web.json_response({"erreur": "action inconnue"}, status=400)
+        try:
+            await asyncio.to_thread(action[0])
+            return web.json_response({"ok": action[1]})
+        except Exception as exc:  # noqa: BLE001
+            return web.json_response({"erreur": str(exc)[:200]})
 
     cache_photos: dict = {}
 
@@ -4812,7 +5172,8 @@ def build_web_app():
 
     app.add_routes([web.get("/", index), web.get("/auto", page_auto), web.post("/parler", parler), web.post("/ecrire", ecrire),
                     web.post("/recap", recap), web.get("/infos", infos), web.get("/photos", photos), web.get("/routine", routine_texte_tel),
-                    web.post("/parler-flux", parler_flux), web.post("/ecrire-flux", ecrire_flux), web.post("/stop", stop), web.get("/ws", ws_handler)])
+                    web.post("/parler-flux", parler_flux), web.post("/ecrire-flux", ecrire_flux), web.post("/stop", stop), web.post("/reveil", reveil),
+                    web.get("/or", cours_or), web.post("/liste", liste), web.post("/pc", pc), web.get("/ws", ws_handler)])
     return app
 
 
