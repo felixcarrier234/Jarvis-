@@ -1,4 +1,4 @@
-"""Jarvis Voix — ton assistant dans Telegram, qui te parle.
+"""Jarvis Voix — ton assistant vocal (PC et appli du téléphone ; Telegram au choix).
 
 - Tu lui envoies un vocal (ou du texte), il te répond en texte + vocal.
 - Il lit tes courriels (Outlook/Hotmail via IMAP) quand tu lui demandes.
@@ -71,8 +71,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2026.12.26.4"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
-NOUVEAUTES = "Journal de trading, leçons de code, lecture de papiers, « où est mon char » et traducteur."
+VERSION = "2026.12.26.5"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Un cours de trading par jour, et de vraies notifications dans l'appli pour remplacer Telegram."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -135,7 +135,7 @@ def diagnostic() -> None:
     print(f"  Voix réglée : "
           f"{s.get('voice', VOICE)} {s.get('voice_rate', '+0%')} {s.get('voice_pitch', '+0Hz')}"
           f"{' + effet IA' if s.get('voice_effect') else ''}")
-    ok("Token Telegram présent") if TOKEN else ko("Pas de token Telegram dans la config")
+    ok("Telegram branché" if telegram_actif() else "Sans Telegram : tout passe par l'appli")
     ok("ffmpeg installé") if shutil.which("ffmpeg") else ko("ffmpeg manquant : sudo apt install -y ffmpeg")
     try:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1546,27 +1546,104 @@ LECONS = [  # (titre, explication, morceau du vrai code, ce que fait ce morceau,
      "Jarvis prépare son oreille (whisper) et son cerveau (l'IA) en même temps, au lieu de l'un après l'autre.",
      "Pourquoi c'est plus rapide ?", "Parce que les deux préparations se font en parallèle."),
 ]
+COURS_TRADING = [  # (titre, explication, exemple, question, choix, bon choix, pourquoi)
+    ("Lire le prix de l'or", "XAUUSD, c'est le prix d'une once d'or en dollars américains. XAU veut dire or, USD veut dire dollar américain. Quand le prix monte, l'or vaut plus cher, ou le dollar vaut moins.",
+     "XAUUSD passe de 3 640 à 3 645 : une once coûte 5 $ US de plus.", "XAUUSD est à 3 640. Qu'est-ce que ça veut dire ?",
+     ["Une once d'or vaut 3 640 $ US", "Un lot vaut 3 640 $ US", "Un dollar vaut 3 640 onces"], 0, "Le prix est toujours pour une seule once."),
+    ("Acheter ou vendre", "Acheter (long), c'est gagner si le prix monte. Vendre (short), c'est gagner si le prix baisse. Dans les deux cas, tu perds si ça va dans l'autre sens.",
+     "Tu vends à 3 650 et tu fermes à 3 640 : tu gagnes 10 points. Si ça monte à 3 660, tu perds 10 points.", "Tu vends à 3 650 et le prix monte à 3 655. Résultat ?",
+     ["Gain de 5 points", "Perte de 5 points", "Rien ne change"], 1, "Une vente perd quand le prix monte."),
+    ("Les lots", "Le lot, c'est la taille de ton trade. Chez beaucoup de courtiers, 1 lot d'or = 100 onces, donc 0,01 lot = 1 once. Vérifie toujours dans les conditions du tien.",
+     "Avec 0,1 lot (10 onces), un mouvement de 15 $ fait 10 × 15 = 150 $.", "Avec 0,02 lot, l'or bouge de 10 $ contre toi. Tu perds combien ?",
+     ["2 $", "20 $", "200 $"], 1, "0,02 lot = 2 onces, et 2 × 10 $ = 20 $."),
+    ("Le spread et les frais", "Le spread, c'est l'écart entre le prix d'achat et le prix de vente. Tu le paies à chaque trade. Il peut y avoir aussi une commission, et des frais si tu gardes la position la nuit.",
+     "Spread de 0,30 $ avec 0,1 lot (10 onces) : tu pars à −3 $. Dix trades dans la journée : −30 $ avant même d'avoir raison ou tort.", "Pourquoi faire beaucoup de petits trades coûte cher ?",
+     ["Parce que le prix baisse", "Parce que tu paies le spread à chaque fois", "Parce que les lots grossissent"], 1, "Chaque trade paie son spread, gagnant ou perdant."),
+    ("Le levier", "Le levier te laisse contrôler une grosse position avec peu d'argent. Il multiplie les gains et les pertes de la même façon. En 2018, l'autorité européenne des marchés (ESMA) rapportait que 74 à 89 % des comptes de particuliers perdaient de l'argent avec les CFD, un produit à levier.",
+     "10 onces à 3 640 $ = une position de 36 400 $. Avec un levier de 20, tu déposes 1 820 $. Si l'or baisse de 5 %, tu perds 1 820 $ : tout ton dépôt.", "Avec un levier de 20, quel mouvement contre toi efface ton dépôt ?",
+     ["5 %", "20 %", "50 %"], 0, "100 % divisé par 20 = 5 %."),
+    ("Le stop-loss", "Un stop-loss est un ordre qui ferme ton trade si le prix va trop loin contre toi. Tu décides de ta perte maximale avant d'entrer, quand tu es calme. Attention : si le prix saute, il peut s'exécuter plus loin que prévu.",
+     "Achat à 3 640, stop à 3 630. Ta perte prévue est de 10 points, un peu plus si le marché bouge très vite.", "Quand faut-il choisir son stop ?",
+     ["Quand le trade perd", "Avant d'entrer", "À la fin de la journée"], 1, "Une fois dans le trade, les émotions décident à ta place."),
+    ("Calculer sa taille", "On choisit d'abord combien on accepte de perdre, ensuite la distance du stop, et la taille en découle. Jamais l'inverse. Taille en lots = perte acceptée ÷ (distance du stop × 100), si 1 lot = 100 onces.",
+     "Perte acceptée de 50 $, stop à 10 $ : 50 ÷ (10 × 100) = 0,05 lot.", "Perte acceptée de 30 $, stop à 15 $. Quelle taille ?",
+     ["0,02 lot", "0,2 lot", "0,05 lot"], 0, "30 ÷ (15 × 100) = 0,02 lot."),
+    ("Risque et récompense", "Ce ratio compare ce que tu risques à ce que tu vises. Avec 1 pour 2, tu n'as pas besoin d'avoir raison une fois sur deux pour être à l'équilibre, avant les frais.",
+     "Risquer 10 points pour en viser 20 : l'équilibre est à 1 trade gagnant sur 3, soit environ 33 %.", "Risquer 10 pour viser 10 : il faut gagner combien de fois pour être à l'équilibre ?",
+     ["33 %", "50 %", "75 %"], 1, "Gains et pertes de même taille : il faut une moitié de gagnants, plus les frais."),
+    ("Avoir raison ne suffit pas", "Ce qui compte, c'est le résultat moyen par trade : l'espérance. On peut gagner souvent et perdre de l'argent, si les pertes sont plus grosses que les gains.",
+     "8 gains de 5 points (+40) et 2 pertes de 25 points (−50) : 80 % de réussite, mais −10 points au total.", "4 gains de 20 points et 6 pertes de 10 points. Total ?",
+     ["−20 points", "+20 points", "0"], 1, "80 − 60 = +20 points, avec seulement 40 % de réussite."),
+    ("Remonter une perte", "Plus tu perds, plus il est dur de revenir. C'est pour ça que protéger ton capital passe avant tout.",
+     "Perte de 20 % : il faut +25 % pour revenir. Perte de 50 % : il faut +100 %.", "Tu passes de 1 000 $ à 500 $. Quel gain te ramène à 1 000 $ ?",
+     ["50 %", "75 %", "100 %"], 2, "Il faut doubler 500 $, donc +100 %."),
+    ("Les chandeliers", "Un chandelier résume une période en quatre prix : ouverture, fermeture, plus haut et plus bas. Le corps va de l'ouverture à la fermeture. Les mèches montrent les extrêmes.",
+     "Ouverture 3 640, plus haut 3 650, plus bas 3 636, fermeture 3 647 : corps haussier de 7 points, mèche du haut de 3 points.", "Que montre une longue mèche en haut ?",
+     ["Le prix est monté puis redescendu", "Le prix n'a pas bougé", "Le marché était fermé"], 0, "Elle décrit ce qui s'est passé. Elle ne garantit rien pour la suite."),
+    ("Les unités de temps", "Le même marché peut monter sur un graphique de 5 minutes et baisser sur celui d'un jour. Les petites unités bougent plus au hasard, et les frais y pèsent plus lourd.",
+     "Une hausse de 8 points sur 5 minutes peut être un tout petit rebond dans une baisse de 100 points sur la semaine.", "Où les frais pèsent-ils le plus ?",
+     ["Sur les trades de quelques minutes", "Sur les trades de quelques semaines", "C'est pareil partout"], 0, "Le gain visé est petit, mais le spread reste le même."),
+    ("Support et résistance", "Un support est une zone où le prix a déjà arrêté de baisser. Une résistance est une zone où il a déjà arrêté de monter. Ce sont des zones, pas des murs : elles cassent souvent.",
+     "L'or rebondit trois fois autour de 3 600–3 605. On parle d'une zone de support. La quatrième fois, il peut très bien la traverser.", "Un support, c'est…",
+     ["Une garantie de rebond", "Une zone où le prix a déjà réagi", "Le prix de demain"], 1, "Le passé aide à se repérer, il ne promet rien."),
+    ("La tendance", "Une tendance haussière fait des sommets et des creux de plus en plus hauts. Une baissière fait l'inverse. Entre les deux, le marché tourne en rond : c'est un range.",
+     "Creux à 3 600, sommet à 3 640, creux à 3 620, sommet à 3 670 : les creux et les sommets montent, c'est haussier.", "Sommets de plus en plus bas et creux de plus en plus bas ?",
+     ["Tendance haussière", "Tendance baissière", "Range"], 1, "Tout descend : la tendance est baissière, jusqu'à ce qu'elle change."),
+    ("Ce qui fait bouger l'or", "Souvent : le dollar américain, les taux d'intérêt, l'inflation, les achats des banques centrales et la peur sur les marchés. L'or ne verse pas d'intérêt, alors des taux élevés le rendent moins attirant, en général.",
+     "Si les taux baissent plus que prévu, l'or a souvent tendance à monter. Mais pas toujours : plusieurs forces agissent en même temps.", "Pourquoi des taux élevés peuvent nuire à l'or ?",
+     ["L'or ne rapporte pas d'intérêt", "L'or devient plus lourd", "Les mines ferment"], 0, "Un placement qui paie de l'intérêt devient plus tentant."),
+    ("Les grosses annonces", "L'inflation américaine (IPC), l'emploi américain et les décisions de la Fed peuvent faire bouger l'or très vite. Le spread peut s'élargir, et un stop s'exécuter plus loin que prévu.",
+     "Stop à 10 points, mais le prix saute de 18 points à la seconde de l'annonce : ta perte peut être de 18 points.", "Quel est le danger juste au moment d'une annonce ?",
+     ["Le marché ferme", "Le stop peut s'exécuter plus loin", "Les lots changent"], 1, "Dans un saut de prix, il n'y a personne à ton prix de stop."),
+    ("Les heures du marché", "L'or se négocie presque jour et nuit en semaine, mais pas avec la même activité. Le moment où Londres et New York sont ouverts en même temps, le matin au Québec, est souvent le plus actif.",
+     "Une nuit calme peut bouger de quelques points, puis la matinée de beaucoup plus. Un même stop n'a pas le même sens aux deux moments.", "Quand le marché est-il souvent le plus actif ?",
+     ["Le matin au Québec", "Le samedi", "Toujours pareil"], 0, "Londres et New York se chevauchent. Le samedi, le marché est fermé."),
+    ("Tes émotions", "Deux pièges coûtent cher : la revanche (doubler après une perte pour se refaire) et la peur de manquer (entrer parce que ça monte déjà). Le marché ne sait pas que tu as perdu.",
+     "Perte de 50 $, puis taille doublée : −100 $, puis encore doublée : −200 $. En trois trades, −350 $ au lieu de −150 $.", "Tu viens de perdre deux fois. Quelle idée protège ton compte ?",
+     ["Doubler la mise", "T'arrêter pour aujourd'hui", "Enlever ton stop"], 1, "Une limite de pertes par jour, décidée d'avance, évite les grosses gaffes."),
+    ("Ton plan", "Un plan tient sur une demi-page : quand j'entre, où est mon stop, où je sors, combien je risque, et quand j'arrête. Sans plan, tu ne peux pas savoir si ta méthode marche.",
+     "« Maximum 1 % du compte par trade. Stop toujours placé. Deux pertes dans la journée : j'arrête. »", "À quoi sert surtout un plan écrit ?",
+     ["À prédire le prix", "À suivre les mêmes règles à chaque trade", "À payer moins de frais"], 1, "Des règles stables donnent des résultats qu'on peut analyser."),
+    ("Ton journal", "Noter tes trades te montre ce que ta mémoire cache. Regarde ta perte moyenne, ton gain moyen et les moments où tu perds. Mais 5 trades ne prouvent rien : attends d'en avoir plusieurs dizaines.",
+     "Avec Jarvis : « J'ai acheté 0,1 lot d'or à 3 640, vendu à 3 655 », puis « Mes résultats du mois ».", "Tu as gagné tes 5 premiers trades. Qu'est-ce que ça prouve ?",
+     ["Ta méthode est bonne", "Presque rien encore", "Il faut augmenter ta taille"], 1, "Sur 5 trades, la chance peut tout expliquer."),
+    ("Tester sans risquer", "Un compte démo permet d'essayer avec de l'argent fictif. Tester une idée sur le passé aide aussi, mais si tu ajustes tes règles jusqu'à ce que le passé soit parfait, elles marcheront souvent mal ensuite.",
+     "Une règle avec 12 conditions qui gagne à tous les coups sur l'an dernier a probablement juste appris l'an dernier par cœur.", "Quel est le piège d'un test trop parfait sur le passé ?",
+     ["Il est trop lent", "Il est collé au passé, pas à l'avenir", "Il coûte des frais"], 1, "On appelle ça le surapprentissage."),
+    ("Éviter les arnaques", "Un gain garanti n'existe pas. Méfie-toi des « signaux » payants, des profits affichés sur Instagram et de quelqu'un qui veut gérer ton compte ou voir ton écran. Au Québec, vérifie la plateforme dans le registre de l'Autorité des marchés financiers (AMF).",
+     "« 5 % par semaine garantis, dépose 500 $ » : c'est le signe classique d'une fraude.", "Avant de déposer de l'argent sur une plateforme, tu vérifies quoi ?",
+     ["Le nombre d'abonnés", "Le registre de l'AMF", "La couleur du site"], 1, "Le registre te dit si l'entreprise a le droit d'exercer au Québec."),
+]
+COURS_ETAT = HOME / "cours_trading.json"
+
+
 Q_LECON = re.compile(r"\b(?:ma|une|la|prochaine) lecon\b|\bapprends?[- ]moi (?:a coder|la programmation|le code)\b")
 
 
-def lecon_du_jour() -> dict:
+def lecon_du_jour(matiere: str = "code") -> dict:
     """La leçon en cours. Une nouvelle apparaît le lendemain du jour où la précédente a été terminée."""
-    e = _load(LECON_ETAT, {})
-    fait, today = min(int(e.get("fait", 0)), len(LECONS)), date.today().isoformat()
-    n = fait - 1 if fait and (e.get("jour") == today or fait >= len(LECONS)) else fait
-    titre, texte, code, sens, question, reponse_ = LECONS[n]
-    return {"n": n + 1, "total": len(LECONS), "titre": titre, "texte": texte, "code": code, "sens": sens, "question": question,
-            "reponse": reponse_, "terminee": n < fait, "fini": fait >= len(LECONS)}
+    trading = matiere == "trading"
+    e, lecons = _load(COURS_ETAT if trading else LECON_ETAT, {}), COURS_TRADING if trading else LECONS
+    fait, today = min(int(e.get("fait", 0)), len(lecons)), date.today().isoformat()
+    n = fait - 1 if fait and (e.get("jour") == today or fait >= len(lecons)) else fait
+    d = {"matiere": "trading" if trading else "code", "n": n + 1, "total": len(lecons), "terminee": n < fait, "fini": fait >= len(lecons),
+         "titre": lecons[n][0], "texte": lecons[n][1]}
+    if trading:
+        d.update(exemple=lecons[n][2], question=lecons[n][3], choix=lecons[n][4], bon=lecons[n][5], reponse=lecons[n][6])
+    else:
+        d.update(code=lecons[n][2], sens=lecons[n][3], question=lecons[n][4], reponse=lecons[n][5])
+    return d
 
 
-def lecon_terminee(suivante: bool = False) -> dict:
-    e, d = _load(LECON_ETAT, {}), lecon_du_jour()
+def lecon_terminee(suivante: bool = False, matiere: str = "code") -> dict:
+    fichier = COURS_ETAT if matiere == "trading" else LECON_ETAT
+    e, d = _load(fichier, {}), lecon_du_jour(matiere)
     if suivante:                       # « encore une » : on n'attend pas demain
         e["jour"] = ""
     elif not d["terminee"]:
         e.update(fait=d["n"], jour=date.today().isoformat())
-    _save(LECON_ETAT, e)
-    return lecon_du_jour()
+    _save(fichier, e)
+    return lecon_du_jour(matiere)
 
 
 # ---------------------------------------------------------------------------
@@ -1655,9 +1732,13 @@ def ecran_telephone(q: str) -> tuple[str, str] | None:
         return "char", "Voici où est ton char."
     if Q_TRADUCTEUR.search(a):
         return "traduire", "Le traducteur est ouvert."
+    if re.search(r"\b(?:cours|lecon) (?:du jour|de trading)\b|\bapprends?[- ]moi (?:a trader|le trading)\b"
+                 r"|^(?:jarvis\W+)?(?:donne|montre|lis|fais|ouvre|commence)(?:[- ]moi)? (?:mon|un|le|le prochain) cours\W*$", a):
+        d = lecon_du_jour("trading")
+        return "lecon", f"Cours {d['n']} : {d['titre']}. {d['texte']}"
     if Q_LECON.search(a):
         d = lecon_du_jour()
-        return "lecon", f"Leçon {d['n']} : {d['titre']}. {d['texte']}"
+        return "lecon_code", f"Leçon {d['n']} : {d['titre']}. {d['texte']}"
     return None
 
 
@@ -3094,6 +3175,277 @@ async def dire_phrases(source, ecoute: float = 0.0) -> str:
     return " ".join(texte)
 
 
+# ---------------------------------------------------------------------------
+# Notifications de l'appli du téléphone (Web Push : chiffrées de bout en bout, sans Telegram)
+# ---------------------------------------------------------------------------
+
+NOTIFS, PUSH = HOME / "notifications.json", HOME / "push.json"
+PUSH_HOTES = ("web.push.apple.com", "fcm.googleapis.com", "updates.push.services.mozilla.com")
+TYPES_NOTIFS = {"courriel": "Nouveaux courriels", "resume": "Résumés matin et soir", "meteo": "Alertes météo",
+                "hockey": "Résultats des Canadiens", "cours": "Cours de trading du jour"}
+
+
+def telegram_actif() -> bool:
+    return bool(TOKEN) and load_settings().get("telegram", True)
+
+
+def _b64(b: bytes) -> str:
+    import base64
+
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def _unb64(t: str) -> bytes:
+    import base64
+
+    return base64.urlsafe_b64decode(t + "=" * (-len(t) % 4))
+
+
+def preparer_crypto() -> None:
+    """La bibliothèque de chiffrement ; installée toute seule la première fois."""
+    import importlib
+
+    try:
+        importlib.import_module("cryptography")
+        return
+    except ImportError:
+        pass
+    uv = shutil.which("uv") or str(Path.home() / ".local/bin/uv")
+    cmd = [uv, "pip", "install", "--python", sys.executable, "cryptography"] if os.path.exists(uv) else [
+        sys.executable, "-m", "pip", "install", "cryptography"]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    if r.returncode != 0:
+        raise RuntimeError("installation impossible : " + (r.stderr.strip().splitlines() or ["?"])[-1][:150])
+    importlib.invalidate_caches()
+    importlib.import_module("cryptography")
+
+
+def _cles_push() -> dict:
+    """Clés de Jarvis pour les notifications (créées une fois, gardées sur le PC)."""
+    d = _load(PUSH, {})
+    if "prive" not in d:
+        preparer_crypto()
+        from cryptography.hazmat.primitives import serialization as ser
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        k = ec.generate_private_key(ec.SECP256R1())
+        d.update(prive=_b64(k.private_numbers().private_value.to_bytes(32, "big")), abonnes=[],
+                 public=_b64(k.public_key().public_bytes(ser.Encoding.X962, ser.PublicFormat.UncompressedPoint)))
+        _save(PUSH, d)
+        os.chmod(PUSH, 0o600)
+    return d
+
+
+def _hkdf(sel: bytes, cle: bytes, info: bytes, n: int) -> bytes:
+    import hashlib
+    import hmac
+
+    prk = hmac.new(sel, cle, hashlib.sha256).digest()
+    return hmac.new(prk, info + b"\x01", hashlib.sha256).digest()[:n]
+
+
+def chiffrer_push(message: bytes, p256dh: str, auth: str) -> bytes:
+    """Chiffrement aes128gcm des notifications (RFC 8291) : seul le téléphone peut les lire."""
+    from cryptography.hazmat.primitives import serialization as ser
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    tel, moi, sel = _unb64(p256dh), ec.generate_private_key(ec.SECP256R1()), os.urandom(16)
+    mien = moi.public_key().public_bytes(ser.Encoding.X962, ser.PublicFormat.UncompressedPoint)
+    secret = moi.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), tel))
+    ikm = _hkdf(_unb64(auth), secret, b"WebPush: info\x00" + tel + mien, 32)
+    cle, nonce = _hkdf(sel, ikm, b"Content-Encoding: aes128gcm\x00", 16), _hkdf(sel, ikm, b"Content-Encoding: nonce\x00", 12)
+    return sel + (4096).to_bytes(4, "big") + bytes([len(mien)]) + mien + AESGCM(cle).encrypt(nonce, message + b"\x02", None)
+
+
+def _signature_push(hote: str) -> str:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+
+    d = _cles_push()
+    texte = _b64(b'{"typ":"JWT","alg":"ES256"}') + "." + _b64(json.dumps(
+        {"aud": f"https://{hote}", "exp": int(time.time()) + 12 * 3600, "sub": "https://github.com/felixcarrier234/Jarvis-"}).encode())
+    cle = ec.derive_private_key(int.from_bytes(_unb64(d["prive"]), "big"), ec.SECP256R1())
+    r, v = decode_dss_signature(cle.sign(texte.encode(), ec.ECDSA(hashes.SHA256())))
+    return f"vapid t={texte}.{_b64(r.to_bytes(32, 'big') + v.to_bytes(32, 'big'))}, k={d['public']}"
+
+
+def abonnement_valide(a) -> bool:
+    from urllib.parse import urlparse
+
+    try:
+        u = urlparse(a["endpoint"])
+        return (u.scheme == "https" and u.hostname in PUSH_HOTES and not u.username and u.port in (None, 443) and len(a["endpoint"]) < 1000
+                and len(_unb64(a["keys"]["p256dh"])) == 65 and len(_unb64(a["keys"]["auth"])) == 16)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def pousser(titre: str, texte: str, vue: str = "messages") -> int:
+    """Envoie la notification à chaque téléphone abonné. Retourne combien l'ont acceptée."""
+    from urllib.parse import urlparse
+
+    d, recus, morts, erreur = _load(PUSH, {}), 0, [], ""
+    for a in d.get("abonnes", []):
+        try:
+            corps = chiffrer_push(json.dumps({"titre": titre, "texte": texte[:900], "vue": vue}, ensure_ascii=False).encode(), **a["keys"])
+            r = httpx.post(a["endpoint"], content=corps, timeout=20, headers={
+                "Authorization": _signature_push(urlparse(a["endpoint"]).hostname), "Content-Encoding": "aes128gcm",
+                "Content-Type": "application/octet-stream", "TTL": "43200", "Urgency": "high"})
+            if r.status_code in (404, 410):
+                morts.append(a["endpoint"])
+            elif r.status_code >= 400:
+                erreur = f"{r.status_code} {r.text[:120]}"
+            else:
+                recus += 1
+        except Exception as exc:  # noqa: BLE001
+            erreur = str(exc)[:150]
+    if morts:
+        d = _load(PUSH, {})
+        d["abonnes"] = [a for a in d.get("abonnes", []) if a["endpoint"] not in morts]
+        _save(PUSH, d)
+    if erreur:
+        print(f"Notification : {erreur}", flush=True)
+    return recus
+
+
+async def annoncer(bot, text: str, genre: str = "rappel", titre: str = "Jarvis", vue: str = "messages") -> None:
+    """Jarvis a quelque chose à te dire : gardé dans l'appli, notification sur le téléphone, voix sur le PC."""
+    s = load_settings()
+    if genre in s.get("notifs_off", []):
+        return
+    l = _load(NOTIFS, [])
+    l.append({"id": (l[-1]["id"] + 1) if l else 1, "t": time.time(), "genre": genre, "texte": text, "vue": vue})
+    _save(NOTIFS, l[-80:])
+    if genre == "jeu":   # petit message d'état : pas besoin de faire vibrer le téléphone
+        return
+    try:
+        if _load(PUSH, {}).get("abonnes"):
+            await asyncio.to_thread(pousser, titre, text, vue)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Notification impossible : {exc}", flush=True)
+    if bot is not None and ALLOWED:
+        try:
+            await say(bot, ALLOWED[0], text)   # Telegram (dit aussi le message sur le PC)
+            return
+        except Exception as exc:  # noqa: BLE001
+            print(f"Telegram : {exc}", flush=True)
+    if s.get("pc_voice") and not _jeu["actif"]:
+        try:
+            await speak_on_pc(text)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Voix sur l'ordinateur indisponible : {exc}", flush=True)
+
+
+ICONE_PNG = (
+    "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"
+    "/Kfb/wFRIFOlkJJP8gAAAABJRU5ErkJggg=="
+)
+SW_JS = """self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+const adresse = vue => '/auto' + self.location.search + '#' + vue;
+self.addEventListener('push', e => { let d = {}; try { d = e.data.json(); } catch (x) {}
+  e.waitUntil(self.registration.showNotification(d.titre || 'Jarvis', { body: d.texte || '', icon: '/icone.png' + self.location.search, data: d.vue || 'messages' })); });
+self.addEventListener('notificationclick', e => { e.notification.close(); const vue = e.notification.data;
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(l => { const f = l.find(c => c.url.includes('/auto'));
+    if (f) { f.postMessage({ vue }); return f.focus(); } return self.clients.openWindow(adresse(vue)); })); });
+"""
+
+
 async def say(bot, chat_id: int | str, text: str, reply_to=None) -> None:
     """Envoie le texte, la même chose en message vocal, et le dit sur l'ordinateur si activé."""
     if reply_to is not None:
@@ -3482,7 +3834,7 @@ async def intention(question: str) -> str | None:
     if (r := gerer_trades(question)) is not None:
         return r
     if e := ecran_telephone(question):
-        return e[1] if e[0] == "lecon" else "Demande-le-moi sur ton cell : ça se passe là-bas."
+        return e[1] if e[0].startswith("lecon") else "Demande-le-moi sur ton cell : ça se passe là-bas."
     if Q_MAJ.match(question):
         d = await faire_maj(delai=12)
         return "La mise à jour est installée. Je redémarre et je reviens dans une minute." if d["ok"] else d["erreur"]
@@ -3863,17 +4215,13 @@ async def recap_text(o: dict, matin: bool = False, soir: bool = False) -> str:
     return text or f"{salut} ! Rien de spécial à te signaler pour le moment."
 
 
-async def morning_brief(bot, chat_id: str, s: dict) -> None:
+async def morning_brief(bot, s: dict) -> None:
     o = await collect_overview(s)
-    await say(bot, chat_id, await recap_text(o, matin=True))
+    await annoncer(bot, await recap_text(o, matin=True), "resume", "Bon matin")
 
 
 async def watcher(app) -> None:
     """Boucle de fond : rappels de rendez-vous, nouveaux courriels, résumé du matin."""
-    if not ALLOWED:
-        print("Pas d'Id Telegram dans la config : rappels désactivés.", flush=True)
-        return
-    chat_id = ALLOWED[0]
     reminded: set[str] = set()
     seen_uid = 0
     last_morning = None
@@ -3903,17 +4251,17 @@ async def watcher(app) -> None:
                             depart = e["start"] - timedelta(minutes=mins + 10)
                             if depart <= now:
                                 reminded.add(f"depart|{key}")
-                                await say(app.bot, chat_id, f"🚗 Il est temps de partir pour {e['title']} à "
-                                          f"{fmt_hour(e['start'])} : le trajet prend environ {mins} minutes.")
+                                await annoncer(app.bot, f"🚗 Il est temps de partir pour {e['title']} à "
+                                               f"{fmt_hour(e['start'])} : le trajet prend environ {mins} minutes.",
+                                               titre="C'est l'heure de partir")
                     if e["all_day"] or key in reminded:
                         continue
                     if now <= e["start"] <= now + before:
                         reminded.add(key)
                         mins = max(1, round((e["start"] - now).total_seconds() / 60))
                         where = f", à {e['where']}" if e["where"] else ""
-                        await say(app.bot, chat_id,
-                                  f"Petit rappel : {e['title']} à {fmt_hour(e['start'])}{where}, "
-                                  f"dans {mins} minute{'s' if mins > 1 else ''}.")
+                        await annoncer(app.bot, f"Petit rappel : {e['title']} à {fmt_hour(e['start'])}{where}, "
+                                       f"dans {mins} minute{'s' if mins > 1 else ''}.", titre="Rendez-vous")
         except Exception as exc:  # noqa: BLE001
             print(f"Agenda : {exc}", flush=True)
 
@@ -3923,7 +4271,7 @@ async def watcher(app) -> None:
             if due:
                 save_reminders([r for r in items if r not in due])
                 for r in due:
-                    await say(app.bot, chat_id, f"⏰ Rappel : {r['what']}.")
+                    await annoncer(app.bot, f"⏰ Rappel : {r['what']}.", titre="Rappel")
         except Exception as exc:  # noqa: BLE001
             print(f"Rappels : {exc}", flush=True)
 
@@ -3942,8 +4290,8 @@ async def watcher(app) -> None:
                             pre = "Courriel important" if m.get("categorie") == "important" else "Nouveau courriel"
                             _dernier_courriel.clear()
                             _dernier_courriel.update(m)
-                            await say(app.bot, chat_id, f"{pre} de {m['from']} : {m['subject']}. "
-                                                        "Dites « réponds-lui » pour y répondre.")
+                            await annoncer(app.bot, f"{pre} de {m['from']} : {m['subject']}. "
+                                           "Dites « réponds-lui » pour y répondre.", "courriel", pre)
         except Exception as exc:  # noqa: BLE001
             print(f"Courriel : {exc}", flush=True)
 
@@ -3954,7 +4302,7 @@ async def watcher(app) -> None:
                 target = now.replace(hour=h, minute=m, second=0, microsecond=0)
                 if target <= now < target + timedelta(minutes=30):
                     last_morning = now.date()
-                    await morning_brief(app.bot, chat_id, s)
+                    await morning_brief(app.bot, s)
                 elif now >= target + timedelta(minutes=30):
                     last_morning = now.date()  # trop tard pour aujourd'hui
         except Exception as exc:  # noqa: BLE001
@@ -3977,7 +4325,7 @@ async def watcher(app) -> None:
 
         try:  # résumé du soir
             if a_l_heure("soir", "21:00"):
-                await say(app.bot, chat_id, await recap_text(await collect_overview(s), soir=True))
+                await annoncer(app.bot, await recap_text(await collect_overview(s), soir=True), "resume", "Résumé du soir")
         except Exception as exc:  # noqa: BLE001
             print(f"Résumé du soir : {exc}", flush=True)
 
@@ -3985,17 +4333,23 @@ async def watcher(app) -> None:
             if s.get("lat") and a_l_heure("heure_alertes", "18:00"):
                 alertes = alertes_meteo(await asyncio.to_thread(weather_data, s), 1)
                 if alertes:
-                    await say(app.bot, chat_id, "Alerte météo : " + " ".join(alertes))
+                    await annoncer(app.bot, "Alerte météo : " + " ".join(alertes), "meteo", "Alerte météo")
         except Exception as exc:  # noqa: BLE001
             print(f"Alertes météo : {exc}", flush=True)
 
         try:  # anniversaires (le jour même, à 9 h)
             if a_l_heure("heure_anniv", "09:00"):
                 for a in anniversaires_proches(0):
-                    await say(app.bot, chat_id, f"🎂 C'est l'anniversaire de {a['nom']} aujourd'hui ! "
-                                                "Pense à lui souhaiter.")
+                    await annoncer(app.bot, f"🎂 C'est l'anniversaire de {a['nom']} aujourd'hui ! "
+                                   "Pense à lui souhaiter.", titre="Anniversaire")
         except Exception as exc:  # noqa: BLE001
             print(f"Anniversaires : {exc}", flush=True)
+
+        try:  # cours de trading du jour
+            if a_l_heure("heure_cours", "12:00") and not (c := lecon_du_jour("trading"))["terminee"]:
+                await annoncer(app.bot, f"Cours {c['n']} : {c['titre']}. {c['question']}", "cours", "Ton cours de trading", "lecon")
+        except Exception as exc:  # noqa: BLE001
+            print(f"Cours du jour : {exc}", flush=True)
 
         try:  # routine du matin (récap à voix haute sur le PC, puis musique)
             rt = _routine(s)
@@ -4010,9 +4364,9 @@ async def watcher(app) -> None:
                 etat["_jeu_t"] = time.time()
                 nom = await asyncio.to_thread(jeu_en_cours)
                 if nom and not _jeu["actif"]:
-                    await app.bot.send_message(chat_id, "🎮 " + await mode_jeu(True, nom=nom))
+                    await annoncer(None, "🎮 " + await mode_jeu(True, nom=nom), "jeu")
                 elif not nom and _jeu["actif"] and not _jeu["manuel"]:
-                    await app.bot.send_message(chat_id, "🎮 " + await mode_jeu(False))
+                    await annoncer(None, "🎮 " + await mode_jeu(False), "jeu")
         except Exception as exc:  # noqa: BLE001
             print(f"Mode jeu : {exc}", flush=True)
 
@@ -4023,7 +4377,7 @@ async def watcher(app) -> None:
                 d = info.get("dernier")
                 if d and d["id"] != etat.get("nhl_annonce"):
                     if etat.get("nhl_annonce") is not None and now - d["debut"] < timedelta(hours=12):
-                        await say(app.bot, chat_id, "🏒 " + nhl_phrase(d, "dernier"))
+                        await annoncer(app.bot, "🏒 " + nhl_phrase(d, "dernier"), "hockey", "Canadiens")
                     etat["nhl_annonce"] = d["id"]
                     _save(ETAT, etat)
         except Exception as exc:  # noqa: BLE001
@@ -4217,6 +4571,8 @@ PAGE_AUTO = r"""<!doctype html>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Jarvis">
+<link rel="manifest" href="/manifest.webmanifest?cle=CLE_ICI">
+<link rel="apple-touch-icon" href="/icone.png?cle=CLE_ICI">
 <meta name="theme-color" content="#03070f">
 <title>Jarvis</title>
 <style>
@@ -4294,7 +4650,9 @@ PAGE_AUTO = r"""<!doctype html>
   .pc svg { color:var(--cyan); width:28px; height:28px; } .pc button:disabled { opacity:.5; } h2 { font-size:17px; margin:22px 0 10px; font-weight:600; color:var(--white); }
   .jauge { height:10px; border-radius:9px; background:var(--panel2); overflow:hidden; margin:4px 0 14px; } .jauge i { display:block; height:100%; width:0; background:var(--vert); }
 
-  .grandBouton[hidden], .bloc[hidden], .sSaisie[hidden] { display:none !important; }
+  .cloche { width:42px; height:42px; border:0; border-radius:50%; background:var(--panel); display:grid; place-items:center; position:relative; } .cloche.neuf::after { content:""; position:absolute; top:7px; right:8px; width:10px; height:10px; border-radius:50%; background:var(--amber); }
+  .choixQ button { display:block; width:100%; text-align:left; background:var(--panel2); border:0; border-radius:14px; padding:14px 15px; margin-top:8px; font-size:16px; min-height:50px; } .choixQ .bon { background:#15543f; } .choixQ .faux { background:#5a2a2a; }
+  .grandBouton[hidden], pre[hidden], h2[hidden], .bloc[hidden], .sSaisie[hidden] { display:none !important; }
   .grandBouton { display:flex; align-items:center; justify-content:center; gap:10px; width:100%; min-height:58px; border:0; border-radius:18px; background:#0b5c7d; color:#fff; font-size:17px; font-weight:600; margin:10px 0; }
   .grandBouton.second { background:var(--panel2); font-weight:500; } .grandBouton:disabled { opacity:.55; } .bloc.texte { padding:15px 16px; } .bloc.texte p { margin:0 0 10px; } .bloc.texte p:last-child { margin:0; }
   .total { font-size:36px; font-weight:700; letter-spacing:-.02em; } #tCourbe { width:100%; height:70px; display:block; margin-top:8px; }
@@ -4332,7 +4690,8 @@ PAGE_AUTO = r"""<!doctype html>
 <div id="appli"><div id="defile">
 <main id="vAccueil" class="vue">
   <div class="entete"><div><h1 id="salut">Bonjour</h1><div class="sous" id="date"></div></div>
-    <div class="etatPc"><span class="point" id="point"></span><span id="liaison">Connexion…</span></div></div>
+    <div style="display:flex;gap:8px"><div class="etatPc"><span class="point" id="point"></span><span id="liaison">Connexion…</span></div>
+    <button class="cloche" id="cloche" data-vue="messages" aria-label="Messages de Jarvis"><i data-i="cloche"></i></button></div></div>
   <div class="rapides">
     <button class="dyn" id="bConduite"><i data-i="auto"></i>Conduite</button>
     <button class="dyn" data-vue="pc"><i data-i="pc"></i>Mon PC</button>
@@ -4414,16 +4773,29 @@ PAGE_AUTO = r"""<!doctype html>
 </main>
 
 <main id="vLecon" class="vue" hidden>
+  <div class="segments" id="leMatiere"><button data-m="trading">Trading</button><button data-m="code">Programmation</button></div>
   <div class="entete"><div><h1 id="leTitre">Leçon</h1><div class="sous" id="leNum"></div></div></div>
   <div class="bloc texte"><p id="leTexte"></p></div>
-  <h2>Dans le code de Jarvis</h2>
+  <h2 id="leSousTitre">Exemple</h2>
   <pre id="leCode"></pre>
   <div class="bloc texte"><p id="leSens"></p></div>
   <h2>À vous</h2>
-  <div class="bloc texte"><p id="leQuestion"></p><p id="leReponse" hidden style="color:var(--vert)"></p></div>
+  <div class="bloc texte"><p id="leQuestion"></p><div class="choixQ" id="leChoix"></div><p id="leReponse" hidden style="color:var(--vert);margin-top:12px"></p></div>
   <button class="grandBouton second dyn" id="leVoir">Voir la réponse</button>
   <button class="grandBouton second dyn" id="lePlus">Explique-moi autrement</button>
   <button class="grandBouton dyn" id="leFini">J'ai compris</button>
+  <div class="sous" id="leNote" style="font-size:13.5px">Pour apprendre seulement : ce ne sont pas des conseils d'investissement. Les exemples sont inventés.</div>
+</main>
+
+<main id="vMessages" class="vue" hidden>
+  <div class="entete"><h1>Messages</h1></div>
+  <div class="bloc texte" id="nInvite" hidden><p id="nTexte"></p><button class="grandBouton dyn" id="nActiver">Activer les notifications</button>
+    <div id="nConfirme" hidden><button class="grandBouton dyn" id="nOui">Oui, je l'ai reçue</button><button class="grandBouton second dyn" id="nNon">Non, rien reçu</button></div></div>
+  <div class="bloc" id="msListe"></div>
+  <h2>Ce que Jarvis m'envoie</h2>
+  <div class="bloc" id="nGenres"></div>
+  <div class="sous" style="font-size:14px">Les rappels et les rendez-vous arrivent toujours.</div>
+  <div class="bloc"><button class="rang" id="nTelegram"><span>Telegram<small id="nTelTexte"></small></span><i class="bascule"></i></button><button class="rang" id="nVider"><span>Effacer les messages</span></button></div>
 </main>
 
 <main id="vReglages" class="vue" hidden>
@@ -4477,7 +4849,7 @@ PAGE_AUTO = r"""<!doctype html>
 <div id="toast" role="status"></div>
 </div>
 <script>
-const ICONES = { courbe:'M4 19h16M5 15l4-5 4 3 6-8M15 5h4v4', papier:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6', lieu:'M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z', langue:'M4 6h9M8.5 4v2M11 6c-1 4-3.500 6-6.500 7.500M6 9c1 2 3 3.500 5 4.500M12.500 20l4-9 4 9M14 17h5', livre:'M12 6c-2-1.500-5-2-8-2v14c3 0 6 .5 8 2 2-1.500 5-2 8-2V4c-3 0-6 .5-8 2zM12 6v14', accueil:'M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z', bulle:'M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z',
+const ICONES = { cloche:'M6 17V11a6 6 0 0 1 12 0v6l1.500 2h-15zM10 21h4', courbe:'M4 19h16M5 15l4-5 4 3 6-8M15 5h4v4', papier:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6', lieu:'M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z', langue:'M4 6h9M8.5 4v2M11 6c-1 4-3.500 6-6.500 7.500M6 9c1 2 3 3.500 5 4.500M12.500 20l4-9 4 9M14 17h5', livre:'M12 6c-2-1.500-5-2-8-2v14c3 0 6 .5 8 2 2-1.500 5-2 8-2V4c-3 0-6 .5-8 2zM12 6v14', accueil:'M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z', bulle:'M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z',
   photo:'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM3 16l5-5 5 5 3-3 5 5M16 9h.01', regler:'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
   micro:'M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4', auto:'M5 11l2-5h10l2 5M4 11h16v6H4zM6 17v2M18 17v2M7.5 14h.01M16.5 14h.01', pc:'M4 5h16v11H4zM9 20h6M12 16v4',
   recap:'M7 4h10v16H7zM10 8h4M10 12h4M10 16h2', stop:'M7 7h10v10H7z', croix:'M6 6l12 12M18 6L6 18', cadenas:'M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3', note:'M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z',
@@ -4608,7 +4980,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) setT
 /* ---------- Menu ---------- */
 // La page d'un sujet doit s'ouvrir depuis n'importe quel onglet, pas seulement l'accueil.
 ['balayage', 'sujet', 'visionneuse'].forEach(i => $('appli').appendChild($(i)));
-const vues = { accueil:'vAccueil', discussion:'vDiscussion', listes:'vListes', pc:'vPc', reglages:'vReglages', trading:'vTrading', papier:'vPapier', char:'vChar', traduire:'vTraduire', lecon:'vLecon' };
+const vues = { accueil:'vAccueil', discussion:'vDiscussion', listes:'vListes', pc:'vPc', reglages:'vReglages', trading:'vTrading', papier:'vPapier', char:'vChar', traduire:'vTraduire', lecon:'vLecon', messages:'vMessages' };
 const ouvertures = {};   // ce qu'il faut charger en ouvrant une vue
 function montrer(v) {
   if (v === 'photos') { if (!sujetOuvert || sujetOuvert !== 'photos') { ouvrirSujet({ id: '', titre: 'Photos' }); sujetOuvert = 'photos'; } }
@@ -4622,7 +4994,7 @@ const fermerSujetBase = fermerSujet; fermerSujet = h => { fermerSujetBase(h); ma
 
 /* ---------- Infos : on montre tout de suite les dernières connues, puis les fraîches ---------- */
 let listes = { 'épicerie': [], 'tâches': [] }, listeVue = 'épicerie';
-function recevoir(d) { $('eveil').textContent = d.eveille == null ? '–' : d.eveille ? 'Oui' : 'Non';
+function recevoir(d) { if (d.dernier_message != null && typeof pastille === 'function') setTimeout(() => pastille(d.dernier_message)); $('eveil').textContent = d.eveille == null ? '–' : d.eveille ? 'Oui' : 'Non';
   if (d.listes) { listes = d.listes; dessinerListes(); }
   $('cTemp').textContent = d.meteo ? Math.round(d.meteo.temp) + '°' : ''; }
 try { const v = JSON.parse(garde('jarvis-infos') || 'null'); if (v && Date.now() - v.t < 12 * 3600e3) { derniereInfos = v.d; remplirCartes(v.d); recevoir(v.d); } } catch (e) {}
@@ -4743,7 +5115,7 @@ async function lireFlux(r, monJeton) {
         const d = JSON.parse(ligne);
         if (d.t === 'fin' && d.temps) { const t = d.temps, f = x => x == null ? '–' : String(x).replace('.', ',');
           $('chrono').textContent = `Écoute ${f(t.ecoute)} s · réflexion ${f(t.ia)} s · voix ${f(t.voix)} s`; }
-        if (d.t === 'ecran') { if (d.v === 'stationner') retenirChar(); else if (d.v === 'char' || !enConduite) { if (enConduite) conduire(false); montrer(d.v); } }
+        if (d.t === 'ecran') { if (d.v === 'stationner') retenirChar(); else if (d.v === 'char' || !enConduite) { if (enConduite) conduire(false); if (d.v === 'lecon_code') { matiere = 'code'; montrer('lecon'); } else { if (d.v === 'lecon') matiere = 'trading'; montrer(d.v); } } }
         if (d.t === 'photos' && !enConduite) { afficherPhotos(d.q); majOnglets(); }
         if (d.t === 'question') { question = d.v; if (question) { bulle(question, 'moi'); $('transcription').textContent = '« ' + question + ' »'; if (enConduite) $('cTexte').textContent = '« ' + question + ' »'; } }
         else if (d.t === 'phrase') {
@@ -4902,14 +5274,53 @@ async function envoyerTraduction({ de, vers }) { const monJeton = ++jeton; chang
   } catch (e) { if (monJeton === jeton) { toast('Traduction impossible'); changeEtat('repos'); } } }
 majTraducteur();
 
-/* ---------- Leçon ---------- */
-let laLecon = null;
-ouvertures.lecon = async () => { try { dessinerLecon(await (await fetch('/lecon', { headers: entetes(), credentials: 'same-origin' })).json()); } catch (e) { toast('Le PC ne répond pas'); } };
-function dessinerLecon(d) { laLecon = d; $('leTitre').textContent = d.titre; $('leNum').textContent = `Leçon ${d.n} sur ${d.total}` + (d.terminee ? ' · terminée' : ''); $('leTexte').textContent = d.texte; $('leCode').textContent = d.code; $('leSens').textContent = d.sens; $('leQuestion').textContent = d.question;
-  $('leReponse').textContent = d.reponse; $('leReponse').hidden = !d.terminee; $('leVoir').hidden = d.terminee; $('leFini').textContent = d.fini ? 'Vous avez tout fait, bravo !' : d.terminee ? 'Encore une leçon' : 'J\'ai compris'; $('leFini').disabled = d.fini; }
+/* ---------- Leçons ---------- */
+let laLecon = null, matiere = garde('jarvis-matiere') === 'code' ? 'code' : 'trading';
+ouvertures.lecon = async () => { document.querySelectorAll('#leMatiere button').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === matiere));
+  try { dessinerLecon(await (await fetch('/lecon?matiere=' + matiere, { headers: entetes(), credentials: 'same-origin' })).json()); } catch (e) { toast('Le PC ne répond pas'); } };
+function changerMatiere(m) { matiere = m; garde('jarvis-matiere', m); ouvertures.lecon(); }
+$('leMatiere').onclick = e => { const b = e.target.closest('[data-m]'); if (b) changerMatiere(b.dataset.m); };
+function dessinerLecon(d) { laLecon = d; const t = d.matiere === 'trading'; $('leTitre').textContent = d.titre; $('leNum').textContent = `${t ? 'Cours' : 'Leçon'} ${d.n} sur ${d.total}` + (d.terminee ? ' · terminé' + (t ? '' : 'e') : ''); $('leTexte').textContent = d.texte;
+  $('leSousTitre').textContent = t ? 'Exemple' : 'Dans le code de Jarvis'; $('leCode').hidden = t; $('leCode').textContent = d.code || ''; $('leSens').textContent = t ? d.exemple : d.sens; $('leQuestion').textContent = d.question; $('leNote').hidden = !t;
+  $('leReponse').textContent = d.reponse; $('leReponse').hidden = !d.terminee; $('leVoir').hidden = t || d.terminee; $('leFini').hidden = t && !d.terminee; $('leFini').disabled = d.fini;
+  $('leFini').textContent = d.fini ? 'Vous avez tout fait, bravo !' : d.terminee ? 'Encore un' + (t ? ' cours' : 'e leçon') : 'J\'ai compris';
+  $('leChoix').innerHTML = ''; (d.choix || []).forEach((c, i) => { const b = document.createElement('button'); b.textContent = c; if (d.terminee && i === d.bon) b.className = 'bon'; b.disabled = d.terminee;
+    b.onclick = () => { b.className = i === d.bon ? 'bon' : 'faux'; if (i !== d.bon) { b.disabled = true; toast('Pas tout à fait. Relisez l\'exemple !'); return; } $('leChoix').querySelectorAll('button').forEach(x => x.disabled = true); $('leReponse').textContent = 'Bravo ! ' + d.reponse; $('leReponse').hidden = false; $('leFini').hidden = false; }; $('leChoix').appendChild(b); }); }
 $('leVoir').onclick = () => { $('leReponse').hidden = false; $('leVoir').hidden = true; };
-$('leFini').onclick = async () => { try { const encore = laLecon.terminee; dessinerLecon(await poster('/lecon', { suivante: encore })); $('defile').scrollTop = 0; if (!encore) toast('Bravo ! La prochaine vous attend demain'); } catch (e) { toast('Le PC ne répond pas'); } };
-$('lePlus').onclick = () => { const l = laLecon; if (l && etat === 'repos') { montrer('discussion'); demander(`Explique-moi autrement, comme à un débutant, avec un exemple de la vie de tous les jours : ${l.titre.toLowerCase()} en Python. Voici le code : ${l.code}`); } };
+$('leFini').onclick = async () => { try { const encore = laLecon.terminee; dessinerLecon(await poster('/lecon', { suivante: encore, matiere })); $('defile').scrollTop = 0; if (!encore) toast('Bravo ! La suite vous attend demain'); } catch (e) { toast('Le PC ne répond pas'); } };
+$('lePlus').onclick = () => { const l = laLecon; if (l && etat === 'repos') { montrer('discussion'); demander(l.matiere === 'trading' ? `Explique-moi autrement cette notion, comme à un débutant, sans me dire quoi acheter ou vendre : « ${l.titre} ». ${l.texte} Exemple : ${l.exemple}` : `Explique-moi autrement, comme à un débutant, avec un exemple de la vie de tous les jours : ${l.titre.toLowerCase()} en Python. Voici le code : ${l.code}`); } };
+
+/* ---------- Messages et notifications ---------- */
+let mesNotifs = null, dernierMsg = 0, attendRecu = false;
+function pastille(id) { dernierMsg = id || dernierMsg; $('cloche').classList.toggle('neuf', dernierMsg > Number(garde('jarvis-lu') || 0)); }
+ouvertures.messages = async () => { try { if (!mesNotifs) { mesNotifs = await (await fetch('/notifs', { headers: entetes(), credentials: 'same-origin' })).json(); dessinerNotifs(); } mesNotifs = await (await fetch('/notifs?cle_push=1', { headers: entetes(), credentials: 'same-origin' })).json(); dessinerNotifs(); } catch (e) { toast('Le PC ne répond pas'); } };
+const pushPossible = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+function dessinerNotifs() { const d = mesNotifs; if (d.messages.length) { garde('jarvis-lu', String(d.messages[0].id)); pastille(d.messages[0].id); }
+  $('msListe').innerHTML = d.messages.length ? '' : '<div class="vide" style="padding:14px 0">Rien pour l\'instant. Les rappels et alertes de Jarvis arriveront ici.</div>';
+  d.messages.slice(0, 30).forEach(m => { const r = document.createElement(m.vue === 'lecon' ? 'button' : 'div'); r.className = 'rang'; r.innerHTML = `<span style="user-select:text;-webkit-user-select:text">${esc(m.texte)}<small>${new Date(m.t * 1000).toLocaleString('fr-CA', { weekday:'short', day:'numeric', month:'short', hour:'numeric', minute:'2-digit' })}</small></span>`; if (m.vue === 'lecon') r.onclick = () => { matiere = 'trading'; montrer('lecon'); }; $('msListe').appendChild(r); });
+  $('nGenres').innerHTML = ''; Object.entries(d.genres).forEach(([k, [nom, oui]]) => { const b = document.createElement('button'); b.className = 'rang'; b.setAttribute('aria-pressed', oui); b.innerHTML = `<span>${esc(nom)}</span><i class="bascule"></i>`; b.onclick = () => agirNotif({ action:'genre', genre:k, oui:!oui }); $('nGenres').appendChild(b); });
+  const permis = pushPossible() && Notification.permission === 'granted' && d.abonnes > 0 && garde('jarvis-push') === 'oui';
+  $('nInvite').hidden = permis && !attendRecu; $('nConfirme').hidden = !attendRecu; $('nActiver').hidden = attendRecu;
+  if (!attendRecu) $('nTexte').textContent = pushPossible() ? 'Recevez les rappels et alertes de Jarvis directement ici, sans Telegram.' : 'Pour activer les notifications : ouvrez votre lien Jarvis dans Safari, touchez Partager, puis « Sur l\'écran d\'accueil ». Supprimez l\'ancienne icône et ouvrez la nouvelle.';
+  $('nActiver').disabled = !pushPossible(); $('nTelegram').hidden = !d.token; $('nTelegram').setAttribute('aria-pressed', d.telegram); $('nTelTexte').textContent = d.telegram ? 'Encore branché' : 'Débranché : tout passe par l\'appli'; }
+async function agirNotif(b) { try { const d = await poster('/notifs?cle_push=1', b); if (d.erreur) throw new Error(d.erreur); if (d.messages) { mesNotifs = d; dessinerNotifs(); } return d; } catch (e) { toast(e.message || 'Le PC ne répond pas'); return null; } }
+const octets = t => Uint8Array.from(atob((t + '='.repeat((4 - t.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+let sw = null; if (pushPossible()) navigator.serviceWorker.register('/sw.js' + (CLE ? '?cle=' + encodeURIComponent(CLE) : '')).then(r => { sw = r; }).catch(() => {});
+$('nActiver').onclick = async () => { if (!mesNotifs || !mesNotifs.cle) { toast('Préparation… réessayez dans quelques secondes'); ouvertures.messages(); return; }
+  try { const ok = await Notification.requestPermission(); if (ok !== 'granted') { toast('Refusé. Allez dans Réglages → Notifications → Jarvis pour les permettre.'); return; }
+    const r = sw || await navigator.serviceWorker.ready; let a = await r.pushManager.getSubscription(); const cle = octets(mesNotifs.cle);
+    if (a && a.options && a.options.applicationServerKey && String(new Uint8Array(a.options.applicationServerKey)) !== String(cle)) { await a.unsubscribe(); a = null; }
+    a = a || await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: cle });
+    $('nTexte').textContent = 'J\'envoie une notification d\'essai…'; const d = await agirNotif({ action:'abonner', abonnement: a.toJSON() }); if (!d) { dessinerNotifs(); return; }
+    garde('jarvis-push', 'oui'); attendRecu = true; mesNotifs.abonnes = 1; dessinerNotifs(); $('nTexte').textContent = 'Avez-vous reçu la notification de Jarvis ? Regardez en haut de l\'écran ou dans le centre de notifications.';
+  } catch (e) { toast('Activation impossible : ' + e.message); } };
+$('nOui').onclick = async () => { attendRecu = false; if (mesNotifs.token && mesNotifs.telegram) { if (await agirNotif({ action:'telegram', oui:false })) { mesNotifs.telegram = false; toast('C\'est fait : Telegram est débranché'); } } else toast('Parfait !'); dessinerNotifs(); };
+$('nNon').onclick = () => { attendRecu = false; garde('jarvis-push', 'non'); dessinerNotifs(); $('nTexte').textContent = 'Vérifiez dans Réglages → Notifications → Jarvis, et que le mode Ne pas déranger est éteint. Telegram reste branché en attendant.'; };
+$('nTelegram').onclick = async () => { const oui = !mesNotifs.telegram; if (await agirNotif({ action:'telegram', oui })) { mesNotifs.telegram = oui; dessinerNotifs(); toast(oui ? 'Telegram rebranché' : 'Telegram débranché'); } };
+$('nVider').onclick = () => agirNotif({ action:'effacer' });
+const allerA = v => { if (v === 'lecon') matiere = 'trading'; if (vues[v]) montrer(v); };
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.vue) allerA(e.data.vue); });
+if (vues[location.hash.slice(1)]) { const v = location.hash.slice(1); history.replaceState(null, '', location.pathname + location.search); setTimeout(() => allerA(v), 50); }
 
 /* ---------- Voix et cerveau de Jarvis ---------- */
 const poster = async (u, b) => { const r = await fetch(u, { method: 'POST', headers: entetes({ 'Content-Type': 'application/json' }), body: JSON.stringify(b), credentials: 'same-origin' }); return r.json(); };
@@ -5363,7 +5774,7 @@ def configurer_auto() -> None:
     print("2. Dans PowerShell sur Windows (une seule fois, ça reste actif) :")
     print(f"      tailscale serve --bg {WEB_PORT}")
     print("   (Si Tailscale demande d'activer HTTPS, clique sur le lien qu'il affiche et accepte.)")
-    print("3. Sur l'iPhone, dans Safari, ouvre ce lien (envoie-le-toi par Telegram) :")
+    print("3. Sur l'iPhone, dans Safari, ouvre ce lien (envoie-le-toi par courriel) :")
     hote = nom or "NOM-DE-TON-PC.TON-RESEAU.ts.net"
     print(f"      https://{hote}/auto?cle={s['cle_auto']}")
     if not nom:
@@ -5636,7 +6047,7 @@ def build_web_app():
     from aiohttp import web
 
     allowed_hosts = {f"localhost:{WEB_PORT}", f"127.0.0.1:{WEB_PORT}", f"[::1]:{WEB_PORT}"}
-    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire"}
+    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire", "/notifs", "/icone.png", "/sw.js", "/manifest.webmanifest"}
 
     @web.middleware
     async def securite(request, handler):
@@ -5664,7 +6075,11 @@ def build_web_app():
 
     async def page_auto(request):
         # La clé reste dans le lien : l'icône sur l'écran d'accueil de l'iPhone la garde avec elle.
-        r = web.Response(text=PAGE_AUTO, content_type="text/html", headers={"Cache-Control": "no-store"})
+        from urllib.parse import quote
+
+        cle = request.query.get("cle") or request.cookies.get("jarvis_cle") or ""
+        page = PAGE_AUTO.replace("CLE_ICI", quote(cle)) if cle_auto_valide(request) else PAGE_AUTO.replace("?cle=CLE_ICI", "")
+        r = web.Response(text=page, content_type="text/html", headers={"Cache-Control": "no-store"})
         if request.query.get("cle"):
             r.set_cookie("jarvis_cle", request.query["cle"], max_age=400 * 86400, secure=True,
                          httponly=True, samesite="Lax")
@@ -5823,7 +6238,7 @@ def build_web_app():
         o = cache_infos["o"]
         out = {"heure": o.get("heure"), "agenda": o.get("agenda", []), "rappels": o.get("rappels", []),
                "hockey": o.get("hockey"), "nouvelles": o.get("nouvelles", []), "alertes": o.get("alertes", []),
-               "eveille": _eveil["ok"],
+               "eveille": _eveil["ok"], "dernier_message": (_load(NOTIFS, []) or [{"id": 0}])[-1]["id"],
                "listes": {"épicerie": [], "tâches": [], **listes()}}
         if "meteo" in o:
             out["meteo"] = o["meteo"]
@@ -5947,9 +6362,68 @@ def build_web_app():
 
     async def lecon(request):
         if request.method == "POST":
-            return web.json_response(lecon_terminee(bool((await request.json()).get("suivante"))))
-        return web.json_response(lecon_du_jour())
+            b = await request.json()
+            return web.json_response(lecon_terminee(bool(b.get("suivante")), str(b.get("matiere"))))
+        return web.json_response(lecon_du_jour(request.query.get("matiere", "code")))
 
+    async def notifs(request):
+        """Messages de Jarvis, abonnement aux notifications et arrêt de Telegram."""
+        if request.method == "POST":
+            b = await request.json()
+            action, s = b.get("action"), load_settings()
+            try:
+                if action == "abonner":
+                    a = b.get("abonnement")
+                    if not abonnement_valide(a):
+                        return web.json_response({"erreur": "abonnement refusé"}, status=400)
+                    d = await asyncio.to_thread(_cles_push)
+                    a = {"endpoint": a["endpoint"], "keys": {k: a["keys"][k] for k in ("p256dh", "auth")}}
+                    d["abonnes"] = [x for x in d.get("abonnes", []) if x["endpoint"] != a["endpoint"]][-4:] + [a]
+                    _save(PUSH, d)
+                if action in ("abonner", "essai"):
+                    n = await asyncio.to_thread(pousser, "Jarvis", "Les notifications marchent ! Je peux te prévenir ici maintenant.")
+                    return web.json_response({"ok": n > 0} if n else {"erreur": "Apple n'a pas accepté la notification. Regarde le journal de Jarvis."})
+                if action == "genre" and b.get("genre") in TYPES_NOTIFS:
+                    off = [g for g in s.get("notifs_off", []) if g != b["genre"]] + ([] if b.get("oui") else [b["genre"]])
+                    save_settings({**s, "notifs_off": off})
+                elif action == "effacer":
+                    _save(NOTIFS, [])
+                elif action == "telegram":
+                    actif = bool(b.get("oui"))
+                    if not actif and not _load(PUSH, {}).get("abonnes"):
+                        return web.json_response({"erreur": "Active d'abord les notifications."}, status=400)
+                    if actif != bool(s.get("telegram", True)):
+                        save_settings({**s, "telegram": actif})
+                        print("Telegram " + ("rebranché" if actif else "débranché") + ", je redémarre.", flush=True)
+                        asyncio.get_running_loop().call_later(1.5, redemarrer)
+                else:
+                    return web.json_response({"erreur": "action inconnue"}, status=400)
+            except Exception as exc:  # noqa: BLE001
+                return web.json_response({"erreur": str(exc)[:200]})
+        s, off = load_settings(), load_settings().get("notifs_off", [])
+        cle = ""
+        if request.query.get("cle_push"):
+            try:
+                cle = (await asyncio.to_thread(_cles_push))["public"]
+            except Exception as exc:  # noqa: BLE001
+                print(f"Notifications : {exc}", flush=True)
+        return web.json_response({"messages": _load(NOTIFS, [])[::-1][:60], "genres": {k: [v, k not in off] for k, v in TYPES_NOTIFS.items()},
+                                  "abonnes": len(_load(PUSH, {}).get("abonnes", [])), "cle": cle, "telegram": telegram_actif(), "token": bool(TOKEN)})
+
+    async def fichier_appli(request):
+        import base64
+
+        cle = request.query.get("cle") or request.cookies.get("jarvis_cle") or ""
+        if request.path == "/icone.png":
+            return web.Response(body=base64.b64decode(ICONE_PNG), content_type="image/png", headers={"Cache-Control": "max-age=86400"})
+        if request.path == "/sw.js":
+            return web.Response(text=SW_JS, content_type="text/javascript", headers={"Cache-Control": "no-cache"})
+        from urllib.parse import quote
+
+        q = f"?cle={quote(cle)}" if cle else ""
+        return web.Response(content_type="application/manifest+json", headers={"Cache-Control": "no-store"}, text=json.dumps(
+            {"id": "/auto", "name": "Jarvis", "short_name": "Jarvis", "lang": "fr-CA", "start_url": "/auto" + q, "scope": "/", "display": "standalone",
+             "background_color": "#060b12", "theme_color": "#060b12", "icons": [{"src": "/icone.png" + q, "sizes": "256x256", "type": "image/png"}]}))
     async def papier(request):
         data = await request.read()
         if data[:2] != b"\xff\xd8" or len(data) > 6_000_000:
@@ -6073,7 +6547,8 @@ def build_web_app():
                     web.get("/or", cours_or), web.post("/liste", liste), web.post("/pc", pc), web.get("/maj", maj), web.post("/maj", maj),
                     web.get("/voix", voix), web.post("/voix", voix), web.get("/ia", ia), web.post("/ia", ia),
                     web.get("/trades", trades), web.post("/trades", trades), web.get("/lecon", lecon), web.post("/lecon", lecon),
-                    web.post("/papier", papier), web.post("/agenda", agenda_ajout), web.post("/traduire", traduction), web.get("/ws", ws_handler)])
+                    web.get("/notifs", notifs), web.post("/notifs", notifs), web.get("/icone.png", fichier_appli), web.get("/sw.js", fichier_appli),
+                    web.get("/manifest.webmanifest", fichier_appli), web.post("/papier", papier), web.post("/agenda", agenda_ajout), web.post("/traduire", traduction), web.get("/ws", ws_handler)])
     return app
 
 
@@ -6289,10 +6764,6 @@ def ensure_ollama() -> subprocess.Popen | None:
 
 def main() -> None:
     surveiller_demarrage()
-    from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters
-
-    if not TOKEN:
-        raise SystemExit(f"Pas de token Telegram dans {CONFIG} (section [channel.telegram]).")
     if not shutil.which("ffmpeg"):
         raise SystemExit("ffmpeg manquant : sudo apt install -y ffmpeg")
     s = load_settings()
@@ -6339,7 +6810,24 @@ def main() -> None:
                     print(f"Son de démarrage : {exc}", flush=True)
             tasks.append(asyncio.create_task(bonjour()))
 
+    async def sans_telegram() -> None:
+        import signal
+        from types import SimpleNamespace
+
+        fin = asyncio.Event()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            asyncio.get_running_loop().add_signal_handler(sig, fin.set)
+        await post_init(SimpleNamespace(bot=None))
+        print("✅ Jarvis est prêt, sans Telegram : tout passe par l'appli.", flush=True)
+        await fin.wait()
+        stop_pc_voice()
+
     try:
+        if not telegram_actif():
+            asyncio.run(sans_telegram())
+            return
+        from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters
+
         app = ApplicationBuilder().token(TOKEN).post_init(post_init).build()
         app.add_handler(CommandHandler(["start", "aide", "help"], cmd_aide))
         app.add_handler(CommandHandler(["courriels", "courriel", "mails"], cmd_courriels))
