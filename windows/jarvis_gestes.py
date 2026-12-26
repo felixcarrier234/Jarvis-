@@ -18,14 +18,16 @@ import math
 import os
 import subprocess
 import sys
+import threading
 import time
 
-VERSION = "2026.12.26.2"
+VERSION = "2026.12.26.3"
 
 MARGE = 0.22          # bord de l'image qu'on n'a pas besoin d'atteindre pour aller au bord de l'ecran
 PINCE_ON, PINCE_OFF = 0.28, 0.42   # distance pouce-doigt / taille de la main
 TENUE = {"pouce": 1.0, "appel": 1.0}   # secondes a tenir
 VITESSE_DEFILE = 2600
+RECUL, GLISSER = 0.12, 0.035   # clic : position d'il y a 0,12 s ; mouvement minimal pour glisser
 CONTACT, SEPARE = 0.36, 0.42   # claquement : pouce et majeur colles, puis separes
 MAINS_FORT = 0.02     # force minimale d'un claquement de mains (baisser s'il n'est pas entendu)
 PAGE_JARVIS = "http://localhost:8765"
@@ -123,10 +125,12 @@ class Gestes:
         self.tenu, self.t_tenu, self.fait = "", 0.0, False
         self.candidat, self.n = "", 0
         self.mode = ""
+        self.dernier_clic = (-9.0, 0.0, 0.0)
         self.t_ouvert, self.arme, self.n_poing, self.t_attrape, self.repos = -9.0, False, 0, -9.0, -9.0
 
     def raz(self):
         self.fx, self.fy, self.defile_y, self.reste = Filtre(), Filtre(), None, 0.0
+        self.trace, self.ancre, self.dx, self.dy = [], None, 0.0, 0.0   # trace : positions recentes ; ancre : ou on a clique
 
     def perdue(self, t=None):
         """Plus de main visible : ne jamais laisser un bouton enfonce."""
@@ -212,6 +216,33 @@ class Gestes:
                     else:
                         self.t_attrape = t
 
+    # --- Viser juste : fermer les doigts fait toujours bouger un peu la main. Au moment du clic, le curseur
+    # revient ou il etait juste avant et y reste, sauf si on bouge vraiment (glisser).
+    def _ancrer(self, x, y, t):
+        avant = [q for q in self.trace if q[0] <= t - RECUL]
+        ax, ay = avant[-1][1:] if avant else (x, y)
+        tc, cx, cy = self.dernier_clic
+        if t - tc < 0.7 and math.hypot(cx - ax, cy - ay) < 0.06:
+            ax, ay = cx, cy                      # double-clic : exactement au meme endroit
+        self.ancre = (ax, ay, x, y)
+        self.pc.bouger(ax, ay)
+
+    def _lever_ancre(self):
+        if self.ancre:                           # on repart de la ou est le curseur, sans saut
+            ax, ay, mx, my = self.ancre
+            x, y = self.trace[-1][1:] if self.trace else (mx, my)
+            self.dx, self.dy, self.ancre = ax - x, ay - y, None
+
+    def _viser(self, x, y, t):
+        self.trace = [q for q in self.trace if q[0] > t - 0.4] + [(t, x, y)]
+        if self.ancre:
+            ax, ay, mx, my = self.ancre
+            if math.hypot(x - mx, y - my) < GLISSER:
+                return ax, ay
+            self._lever_ancre()
+        self.dx, self.dy = self.dx * 0.93, self.dy * 0.93     # l'ecart se rattrape en douceur
+        return min(1, max(0, x + self.dx)), min(1, max(0, y + self.dy))
+
     def main(self, p, t):
         pose, pi, pm = self._pose(p)
         if self.clac:
@@ -257,7 +288,9 @@ class Gestes:
         # Curseur : base de l'index, qui ne bouge presque pas quand on pince.
         x = self.fx((p[5][0] - MARGE) / (1 - 2 * MARGE), t)
         y = self.fy((p[5][1] - MARGE) / (1 - 2 * MARGE), t)
-        if not self.pc.bouger(min(1, max(0, x)), min(1, max(0, y))):
+        x, y = self._viser(min(1, max(0, x)), min(1, max(0, y)), t)
+        if not self.pc.bouger(x, y):
+            self.ancre = None
             self.relacher()
             return "souris"
         if not self.gauche and not self.droit:
@@ -266,13 +299,19 @@ class Gestes:
                 pass
             elif pi < PINCE_ON and pi <= pm:
                 self.gauche = True
+                self._ancrer(x, y, t)
                 self.pc.bouton(True)
             elif pm < PINCE_ON:
                 self.droit = True
+                self._ancrer(x, y, t)
         elif self.gauche and pi > PINCE_OFF:
             self.relacher()
+            if self.ancre:
+                self.dernier_clic = (t, *self.ancre[:2])
+            self._lever_ancre()
         elif self.droit and pm > PINCE_OFF:
             self.droit, self.t_droit = False, t
+            self._lever_ancre()
         return "clic" if self.gauche else "clic droit" if self.droit else pose
 
 
@@ -401,6 +440,39 @@ def ouvrir_camera(cv2, essais=12):
     return None
 
 
+class Images:
+    """Lit la webcam a part et garde seulement la derniere image : pas de retard qui s'accumule."""
+
+    def __init__(self, cam):
+        self.cam, self.image, self.n, self.vu, self.fini = cam, None, 0, 0, False
+        self.nouvelle = threading.Condition()
+        self.fil = threading.Thread(target=self._lire, daemon=True)
+        self.fil.start()
+
+    def _lire(self):
+        while not self.fini:
+            ok, image = self.cam.read()
+            if not ok:
+                time.sleep(0.02)
+                continue
+            with self.nouvelle:
+                self.image, self.n = image, self.n + 1
+                self.nouvelle.notify()
+
+    def read(self):
+        with self.nouvelle:
+            self.nouvelle.wait_for(lambda: self.n != self.vu, timeout=0.5)
+            if self.n == self.vu:
+                return False, None
+            self.vu = self.n
+            return True, self.image
+
+    def release(self):
+        self.fini = True
+        self.fil.join(1)
+        self.cam.release()
+
+
 def lancer():
     import cv2
     import mediapipe as mp
@@ -408,9 +480,12 @@ def lancer():
     cam = ouvrir_camera(cv2)
     if cam is None:
         sys.exit("Webcam introuvable. Ferme les autres applis qui l'utilisent (Zoom, Teams, Discord...) et recommence.")
+    cam.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))   # 30 images/s sur la plupart des webcams
     cam.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
     cam.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    cam.set(cv2.CAP_PROP_FPS, 30)
     cam.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    cam = Images(cam)
     gestes, titre, rates, numero, veille = Gestes(Windows(), ecouter()), "Jarvis Gestes (Q = quitter)", 0, 0, False
     cv2.namedWindow(titre, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(titre, 320, 240)
@@ -427,7 +502,7 @@ def lancer():
                 if not ok:
                     rates += 1
                     gestes.perdue()
-                    if rates > 50:
+                    if rates > 20:
                         sys.exit("La webcam ne repond plus.")
                     time.sleep(0.05)
                     continue

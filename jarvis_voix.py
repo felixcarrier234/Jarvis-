@@ -67,9 +67,12 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Jean — Québec", "fr-CA-JeanNeural", "+0%", "+0Hz", False),
     ("Thierry — Québec", "fr-CA-ThierryNeural", "+0%", "+0Hz", False),
     ("Gérard — Belgique", "fr-BE-GerardNeural", "+0%", "+0Hz", False),
+    ("Sylvie — Québec (femme)", "fr-CA-SylvieNeural", "+0%", "+0Hz", False),
+    ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
+    ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2026.12.26.2"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
-NOUVEAUTES = "Bouton « Mettre à jour » et démarrage automatique avec Windows (Jarvis et les gestes)."
+VERSION = "2026.12.26.3"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Réponses plus rapides, choix de la voix et de l'IA dans Réglages, clics plus précis avec les gestes."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -244,7 +247,7 @@ def accelerer() -> None:
         from faster_whisper import WhisperModel
 
         print("Test de la reconnaissance vocale sur la carte graphique…", flush=True)
-        WhisperModel(WHISPER_MODEL, device="cuda", compute_type="float16")
+        WhisperModel(WHISPER_MODEL, device="cuda", compute_type="int8_float16")
     except Exception as exc:  # noqa: BLE001
         print(f"❌ La carte graphique refuse ({exc}). On reste sur le processeur, ça marche quand même.")
         return
@@ -1981,8 +1984,54 @@ def garder_ia() -> str:
     return "0" if _jeu["actif"] else f"{int(load_settings().get('garder_ia_minutes', 10))}m"
 
 
+VITESSE = HOME / "vitesse.json"  # taille de contexte trouvée pour ce modèle sur cette carte graphique
+_mesure: dict = {}  # dernières mesures : mots par seconde, part sur la carte graphique
+
+
+def contexte_ia() -> int:
+    v = _load(VITESSE, {})
+    return v["ctx"] if v.get("modele") == _model_cache.get("name") and v.get("ctx") in (4096, 6144, 8192) else 8192
+
+
+async def part_carte_graphique() -> float | None:
+    """Part du modèle chargée sur la carte graphique (1.0 = au complet), None si on ne sait pas."""
+    async with httpx.AsyncClient(timeout=10) as client:
+        for m in (await client.get(f"{OLLAMA}/api/ps")).json().get("models", []):
+            if m.get("name") == _model_cache.get("name") and m.get("size"):
+                return m.get("size_vram", 0) / m["size"]
+    return None
+
+
+async def ajuster_ia() -> None:
+    """Si l'IA déborde un peu de la carte graphique, réduit le contexte jusqu'à ce qu'elle entre au complet
+    (une seule fois par modèle). Si même 4096 ne suffit pas, on garde 8192 : rien à gagner."""
+    if _jeu["actif"] or ia_en_pause():
+        return
+    await charger_ia()
+    part = await part_carte_graphique()
+    nom = _model_cache.get("name")
+    if part is not None and part > 0.3 and _load(VITESSE, {}).get("modele") != nom:
+        choisi = 8192
+        for ctx in (8192, 6144, 4096):
+            _save(VITESSE, {"modele": nom, "ctx": ctx})
+            await charger_ia()
+            part = await part_carte_graphique()
+            if part is None or _jeu["actif"]:
+                VITESSE.unlink(missing_ok=True)  # on réessaiera au prochain démarrage
+                return
+            if part > 0.985:
+                choisi = ctx
+                break
+        if contexte_ia() != choisi:
+            _save(VITESSE, {"modele": nom, "ctx": choisi})
+            await charger_ia()
+            part = await part_carte_graphique()
+        print(f"⚙️ IA {nom} : contexte {choisi}, {round((part or 0) * 100)} % sur la carte graphique.", flush=True)
+    _mesure["gpu"] = part
+
+
 def options_ia() -> dict:
-    o = {"num_ctx": 4096 if _jeu["actif"] else 8192, "temperature": 0.6}
+    o = {"num_ctx": 4096 if _jeu["actif"] else contexte_ia(), "temperature": 0.6}
     if _jeu["actif"]:
         o["num_gpu"] = 0  # tout sur le processeur : la carte graphique reste au jeu
     return o
@@ -2054,14 +2103,24 @@ async def pick_model(client: httpx.AsyncClient) -> str:
     r = await client.get(f"{OLLAMA}/api/tags")
     r.raise_for_status()
     names = [m.get("name", "") for m in r.json().get("models", [])]
-    chosen = MODEL
-    if MODEL not in names and f"{MODEL}:latest" not in names:
+    chosen = voulu = load_settings().get("modele_ia") or MODEL
+    if voulu not in names and f"{voulu}:latest" in names:
+        chosen = f"{voulu}:latest"
+    elif voulu not in names:
         if not names:
             raise RuntimeError("aucun modèle installé dans Ollama (essaie : ollama pull qwen3.5:2b)")
-        chosen = names[0]
-        print(f"Modèle {MODEL} absent, j'utilise {chosen}.", flush=True)
+        chosen = MODEL if MODEL in names else names[0]
+        print(f"Modèle {voulu} absent, j'utilise {chosen}.", flush=True)
     _model_cache["name"] = chosen
     return chosen
+
+
+def reveiller() -> None:
+    """Une question s'en vient : l'IA et le lecteur de son se préparent pendant ce temps."""
+    for coro in (charger_ia(), asyncio.to_thread(preparer_lecteur)):
+        t = asyncio.ensure_future(coro)
+        _bg_tasks.add(t)
+        t.add_done_callback(lambda t: (_bg_tasks.discard(t), t.cancelled() or t.exception()))
 
 
 async def charger_ia() -> None:
@@ -2189,7 +2248,17 @@ async def _messages_pour(chat_id: int, question: str) -> list[dict]:
             f"{extra}\n\nMa question : {question}"
         )
     content = f"[{date_heure()}]\n{content}"
-    return [{"role": "system", "content": system_prompt(heure=False)}, *history[chat_id], {"role": "user", "content": content}]
+    consigne = system_prompt(heure=False)
+    place = (contexte_ia() - 700) * 3 - len(consigne) - len(content)  # environ 3 lettres par jeton, 700 pour la réponse
+    garde: list[dict] = []
+    for m in reversed(history[chat_id]):
+        place -= len(m["content"])
+        if place < 0:
+            break
+        garde.insert(0, m)
+    if garde and garde[0]["role"] == "assistant":
+        garde.pop(0)
+    return [{"role": "system", "content": consigne}, *garde, {"role": "user", "content": content}]
 
 
 async def ask_jarvis(chat_id: int, question: str) -> str:
@@ -2219,7 +2288,12 @@ async def llm_stream(messages: list[dict]):
                 async for ligne in r.aiter_lines():
                     if not ligne.strip():
                         continue
-                    morceau = json.loads(ligne).get("message", {}).get("content", "")
+                    d = json.loads(ligne)
+                    if d.get("done") and d.get("eval_duration"):
+                        _mesure["mots_s"] = round(d.get("eval_count", 0) / d["eval_duration"] * 1e9 * 0.7, 1)
+                        _mesure["charge"] = round(d.get("load_duration", 0) / 1e9, 1)
+                        _mesure["lecture"] = round(d.get("prompt_eval_duration", 0) / 1e9, 1)
+                    morceau = d.get("message", {}).get("content", "")
                     if "<think>" in morceau:
                         dans_reflexion = True
                     if dans_reflexion:
@@ -2250,12 +2324,12 @@ async def phrases(flux):
     premiere = True
     async for morceau in flux:
         tampon += morceau
-        if premiere and len(tampon) > 50 and not FIN_PHRASE.search(tampon):
+        if premiere and len(tampon) > 40 and not FIN_PHRASE.search(tampon):
             m = None
             for m in VIRGULE.finditer(tampon):
-                if m.start() >= 18:
+                if m.start() >= 14:
                     break
-            if m and m.start() >= 18 and clean(tampon[:m.start()]):
+            if m and m.start() >= 14 and clean(tampon[:m.start()]):
                 premiere = False
                 yield clean(tampon[:m.start()])
                 tampon = tampon[m.end():]
@@ -2322,7 +2396,7 @@ def whisper():
         if load_settings().get("whisper_gpu") and not _jeu["actif"] and _precharger_cuda():
             try:
                 print(f"Chargement de la reconnaissance vocale ({WHISPER_MODEL}) sur la carte graphique…", flush=True)
-                _whisper = WhisperModel(WHISPER_MODEL, device="cuda", compute_type="float16")
+                _whisper = WhisperModel(WHISPER_MODEL, device="cuda", compute_type="int8_float16")
                 _whisper_info["appareil"] = "carte graphique (rapide)"
                 return _whisper
             except Exception as exc:  # noqa: BLE001
@@ -2366,22 +2440,53 @@ def transcribe(path: str, rapide: bool = False, vocabulaire: str | None = None) 
     return " ".join(seg.text.strip() for seg in segments).strip()
 
 
-async def synth(text: str, out: str, s: dict | None = None) -> str:
-    """Synthèse vocale avec la voix choisie (réglages), vers out (.ogg, .wav ou .mp3)."""
+PARLER = [(re.compile(a, re.I), b) for a, b in (  # ce qui se lit mal à voix haute → ce qui se dit
+    (r"https?://\S+", "le lien"), (r"(?<![\w-])[-−](?=\d+(?:[.,]\d+)?\s*(?:°|degrés?))", "moins "), (r"\s*°\s*C\b", " degrés"), (r"\s*°", " degrés"),
+    (r"\bkm/h\b", "kilomètres heure"), (r"\bXAU ?/? ?USD\b", "l'or"), (r"\b1\s*h\s*(\d\d)\b", r"une heure \1"),
+    (r"(\d)\s*h\s*00\b", r"\1 heures"), (r"(\d)\s*h\s*(\d\d)\b", r"\1 heures \2"), (r"\b1 h\b", "une heure"), (r"(\d)\s*h\b", r"\1 heures"),
+    (r"(\d)\s*\$\s*US\b", r"\1 dollars américains"), (r"(\d)\s*\$", r"\1 dollars"), (r"\s*%", " pour cent"), (r"\s*&\s*", " et "),
+    (r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]", ""), (r"\s{2,}", " "))]
+
+
+def parlable(text: str) -> str:
+    for motif, mot in PARLER:
+        text = motif.sub(mot, text)
+    return text.strip()
+
+
+_mp3_cache: dict = {}
+
+
+async def voix_mp3(text: str, s: dict) -> bytes:
+    """Le mp3 de la voix. Les phrases déjà dites sont gardées : elles repartent tout de suite."""
     import edge_tts
 
+    cle = (text, s.get("voice"), s.get("voice_rate"), s.get("voice_pitch"))
+    if cle not in _mp3_cache:
+        son = b""
+        async for m in edge_tts.Communicate(parlable(text) or text, s.get("voice") or VOICE, rate=s.get("voice_rate", "+0%"),
+                                            pitch=s.get("voice_pitch", "+0Hz")).stream():
+            if m["type"] == "audio":
+                son += m["data"]
+        if not son:
+            raise RuntimeError("aucun son reçu")
+        _mp3_cache[cle] = son
+        while len(_mp3_cache) > 80:
+            _mp3_cache.pop(next(iter(_mp3_cache)))
+    return _mp3_cache[cle]
+
+
+async def synth(text: str, out: str, s: dict | None = None) -> str:
+    """Synthèse vocale avec la voix choisie (réglages), vers out (.ogg, .wav ou .mp3)."""
     s = load_settings() if s is None else s
-    voix = s.get("voice") or VOICE
-    with tempfile.TemporaryDirectory() as tmp:
-        mp3 = os.path.join(tmp, "brut.mp3")
-        await edge_tts.Communicate(text, voix, rate=s.get("voice_rate", "+0%"),
-                                   pitch=s.get("voice_pitch", "+0Hz")).save(mp3)
-        cmd = ["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", mp3]
-        if s.get("voice_effect"):
-            cmd += ["-af", EFFET_IA]
-        if out.endswith(".ogg"):
-            cmd += ["-c:a", "libopus", "-b:a", "48k"]
-        await asyncio.to_thread(subprocess.run, cmd + [out], check=True)
+    cmd = ["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", "pipe:0"]
+    if s.get("voice_effect"):
+        cmd += ["-af", EFFET_IA]
+    if out.endswith(".ogg"):
+        cmd += ["-c:a", "libopus", "-b:a", "48k"]
+    son = await voix_mp3(text, s)
+    cmd = [c for c in cmd if c != "-nostdin"]
+    await asyncio.to_thread(subprocess.run, cmd + [out], input=son, check=True)
     return out
 
 
@@ -2554,10 +2659,47 @@ async def preparer_son(text: str, s: dict | None = None) -> Path:
     return wav
 
 
+_pret: dict = {}
+
+
+def preparer_lecteur() -> None:
+    """Démarre d'avance un lecteur Windows qui attend son fichier (PowerShell met du temps à s'ouvrir).
+    Il s'arrête seul après une minute et demie s'il ne sert pas."""
+    proc = _pret.get("proc")
+    if (proc is not None and proc.poll() is None and time.time() - _pret["t"] < 70) or not shutil.which("powershell.exe"):
+        return
+    dossier = _win_temp()
+    if not dossier:
+        return
+    wav = dossier / f"pret-{time.time_ns()}.wav"
+    if "win" not in _pret:
+        _pret["win"] = subprocess.run(["wslpath", "-w", str(dossier)], capture_output=True, text=True, check=True).stdout.strip()
+    f = (_pret["win"].rstrip("\\") + "\\" + wav.name).replace("'", "''")
+    script = ("$ErrorActionPreference='Stop'; $p = New-Object Media.SoundPlayer; $n = 0; "
+              f"while (-not [IO.File]::Exists('{f}')) {{ Start-Sleep -Milliseconds 20; if (++$n -gt 4500) {{ exit 9 }} }}; "
+              f"$p.SoundLocation = '{f}'; $p.Load(); $p.PlaySync()")
+    _pret.update(wav=wav, t=time.time(), proc=subprocess.Popen(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        stdin=subprocess.DEVNULL, text=True, cwd="/mnt/c" if os.path.isdir("/mnt/c") else None))
+
+
+def lancer_lecture(wav: Path) -> tuple[subprocess.Popen, Path]:
+    """Joue avec le lecteur déjà prêt s'il y en a un, sinon en démarre un."""
+    proc = _pret.pop("proc", None)
+    if proc is not None and proc.poll() is None and time.time() - _pret["t"] < 80:
+        os.replace(wav, _pret["wav"])
+        return proc, _pret["wav"]
+    return _lecteur_simple(wav), wav
+
+
+def _lecteur_simple(wav: Path) -> subprocess.Popen:
+    cmd, cwd = _play_cmd(wav)
+    return subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True)
+
+
 async def jouer_son(wav: Path, gen: int, effet: bool = False) -> None:
     """Joue un .wav sur l'ordinateur, une phrase à la fois ; « stop » coupe tout.
     effet=True (bip, carillon) : ne change pas l'état affiché."""
-    cmd, cwd = _play_cmd(wav)
     _etat["parle"] += 0 if effet else 1
     try:
         async with _pc_lock:
@@ -2565,11 +2707,19 @@ async def jouer_son(wav: Path, gen: int, effet: bool = False) -> None:
                 return
             if not effet:
                 await changer_etat("parle")
-            proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    stdin=subprocess.DEVNULL, text=True)
+            origine = wav
+            proc, wav = await asyncio.to_thread(lancer_lecture, wav)
             _lecture["proc"] = proc
+            if gen != _lecture["gen"]:
+                proc.terminate()
+            suivant = asyncio.create_task(asyncio.to_thread(preparer_lecteur))  # pour la phrase d'après
+            _bg_tasks.add(suivant)
+            suivant.add_done_callback(_bg_tasks.discard)
             try:
                 out, err = await asyncio.to_thread(proc.communicate, timeout=300)
+                if proc.returncode != 0 and wav != origine and gen == _lecture["gen"]:
+                    proc = _lecture["proc"] = await asyncio.to_thread(_lecteur_simple, wav)  # deuxième essai, à l'ancienne
+                    out, err = await asyncio.to_thread(proc.communicate, timeout=300)
             finally:
                 _lecture["proc"] = None
         if proc.returncode != 0 and gen == _lecture["gen"]:
@@ -3841,6 +3991,7 @@ PAGE_AUTO = r"""<!doctype html>
   .bloc { background:var(--panel); border-radius:18px; padding:4px 16px; margin:12px 0; } .rang { display:flex; align-items:center; gap:12px; width:100%; min-height:54px; padding:8px 0; background:none; border:0; border-top:1px solid var(--line); text-align:left; }
   .rang:first-child { border-top:0; } .rang > span:first-of-type { flex:1; } .rang small { display:block; color:var(--muted); font-size:13.5px; } .rang b { font-weight:500; color:var(--muted); }
   .rond { width:26px; height:26px; border:2px solid #4b6679; border-radius:50%; flex:none; } .rang.fait .rond { background:var(--vert); border-color:var(--vert); } .rang.fait span { text-decoration:line-through; color:var(--muted); }
+  .choix { padding:0; background:none; } .choix[aria-pressed="true"] { border:8px solid var(--cyan); } .ecouter { background:var(--panel2); border:0; border-radius:99px; padding:9px 14px; font-size:14px; color:var(--cyan); min-height:40px; }
   .bascule { width:50px; height:30px; border-radius:99px; background:#33475a; position:relative; flex:none; transition:background .2s; } .bascule::after { content:""; position:absolute; width:26px; height:26px; left:2px; top:2px; border-radius:50%; background:#fff; transition:transform .2s; }
   [aria-pressed="true"] > .bascule { background:#1fa97a; } [aria-pressed="true"] > .bascule::after { transform:translateX(20px); }
   .pc { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; } .pc button { background:var(--panel2); border:0; border-radius:18px; min-height:92px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; font-size:14px; }
@@ -3915,7 +4066,13 @@ PAGE_AUTO = r"""<!doctype html>
 
 <main id="vReglages" class="vue" hidden>
   <div class="entete"><h1>Réglages</h1></div>
-  <h2 style="margin-top:0">Votre voix</h2>
+  <h2 style="margin-top:0">Voix de Jarvis</h2>
+  <div class="bloc" id="lesVoix"><div class="vide" style="padding:14px 0">Chargement…</div></div>
+  <div class="segments" id="debit"><button data-d="-12">Lente</button><button data-d="0">Normale</button><button data-d="12">Rapide</button></div>
+  <h2>Cerveau de Jarvis</h2>
+  <div class="segments" id="cerveau"></div>
+  <div class="sous" id="iaTexte" style="font-size:14px"></div>
+  <h2>Votre voix</h2>
   <div class="bloc">
     <button class="rang" id="conv"><span>Conversation continue<small>Jarvis réécoute après sa réponse</small></span><i class="bascule"></i></button>
   </div>
@@ -4310,6 +4467,32 @@ $('cListes').onclick = () => montrer('listes');
 /* ---------- Réglages ---------- */
 function majRegles() { document.querySelectorAll('[data-regle]').forEach(s => s.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', regles[s.dataset.regle] === b.dataset.v))); }
 document.querySelectorAll('[data-regle]').forEach(s => s.onclick = e => { const b = e.target.closest('[data-v]'); if (b) { regles[s.dataset.regle] = b.dataset.v; garde('jarvis-' + s.dataset.regle, b.dataset.v); majRegles(); } });
+/* ---------- Voix et cerveau de Jarvis ---------- */
+const poster = async (u, b) => { const r = await fetch(u, { method: 'POST', headers: entetes({ 'Content-Type': 'application/json' }), body: JSON.stringify(b), credentials: 'same-origin' }); return r.json(); };
+let lesVoix = null, voixOuverte = false;
+async function chargerVoix() { try { lesVoix = await (await fetch('/voix', { headers: entetes(), credentials: 'same-origin' })).json(); dessinerVoix(); } catch (e) {} }
+function dessinerVoix() { const z = $('lesVoix'); z.innerHTML = '';
+  lesVoix.voix.forEach((nom, n) => { if (!voixOuverte && n !== (lesVoix.actuelle ?? 0)) return; const [a, b] = nom.split(' — '), r = document.createElement('div'); r.className = 'rang';
+    r.innerHTML = `<button class="rond choix" aria-label="Choisir ${esc(a)}" aria-pressed="${n === lesVoix.actuelle}"></button><span>${esc(a)}<small>${esc(b || '')}</small></span><button class="ecouter dyn">Écouter</button>`;
+    r.querySelector('.choix').onclick = () => reglerVoix(n, false); r.querySelector('.ecouter').onclick = e => { e.stopPropagation(); reglerVoix(n, true); };
+    r.querySelector('span').onclick = () => reglerVoix(n, false); z.appendChild(r); });
+  const p = document.createElement('button'); p.className = 'rang'; p.innerHTML = `<span style="color:var(--cyan)">${voixOuverte ? 'Réduire' : 'Changer de voix'}</span>`; p.onclick = () => { voixOuverte = !voixOuverte; dessinerVoix(); }; z.appendChild(p);
+  document.querySelectorAll('#debit button').forEach(b => b.setAttribute('aria-pressed', Number(b.dataset.d) === lesVoix.vitesse)); }
+async function reglerVoix(n, essai) { if (!lesVoix || etat !== 'repos') return; const monJeton = ++jeton;
+  try { await preparer(false); const d = await poster('/voix', { n, vitesse: lesVoix.vitesse, essai }); if (!d.ok) throw new Error(d.erreur);
+    if (!essai) { lesVoix.actuelle = n; dessinerVoix(); toast('Voix choisie'); } if (monJeton !== jeton) return; changeEtat('parle'); await dire('', d.audio, true); if (monJeton === jeton) changeEtat('repos');
+  } catch (e) { toast(e.message || 'Le PC ne répond pas'); if (monJeton === jeton) changeEtat('repos'); } }
+$('debit').onclick = e => { const b = e.target.closest('[data-d]'); if (b && lesVoix) { lesVoix.vitesse = Number(b.dataset.d); dessinerVoix(); reglerVoix(lesVoix.actuelle ?? 0, false); } };
+let tIa;
+async function chargerIa(d) { clearTimeout(tIa);
+  try { d = d || await (await fetch('/ia', { headers: entetes(), credentials: 'same-origin' })).json(); } catch (e) { return; }
+  $('cerveau').innerHTML = Object.entries(d.choix).map(([k, n]) => `<button data-m="${esc(k)}" aria-pressed="${k === (d.installation || d.modele)}" ${d.installation ? 'disabled' : ''}>${esc(n)}</button>`).join('');
+  const m = d.mesure || {}; $('iaTexte').textContent = d.erreur ? 'Changement impossible : ' + d.erreur : d.installation ? (d.pct < 100 ? `Téléchargement : ${d.pct} %. Vous pouvez continuer d'utiliser Jarvis.` : 'Installation…') :
+    [m.mots_s ? `Environ ${Math.round(m.mots_s)} mots par seconde` : '', m.gpu != null ? `${Math.round(m.gpu * 100)} % sur la carte graphique` : ''].filter(Boolean).join(' · ') || '« Rapide » répond plus vite, « Intelligente » comprend mieux.';
+  if (d.installation) tIa = setTimeout(chargerIa, 2000); }
+$('cerveau').onclick = async e => { const b = e.target.closest('[data-m]'); if (!b || b.getAttribute('aria-pressed') === 'true') return; try { chargerIa(await poster('/ia', { modele: b.dataset.m })); } catch (x) { toast('Le PC ne répond pas'); } };
+document.querySelector('nav [data-vue=reglages]').addEventListener('click', () => { chargerVoix(); chargerIa(); });
+
 /* ---------- Mise à jour ---------- */
 let majVersion = '', majDispo = false, majEnCours = false;
 function majAffiche(texte, action) { $('majTexte').textContent = texte; $('majAction').textContent = action; document.querySelector('nav [data-vue=reglages]').classList.toggle('neuf', majDispo); }
@@ -4749,10 +4932,10 @@ def configurer_auto() -> None:
 _voix_cache: dict = {}
 
 
-async def tts_base64(text: str) -> str | None:
+async def tts_base64(text: str, s: dict | None = None) -> str | None:
     import base64
 
-    s = load_settings()
+    s = s or load_settings()
     cle = (text, s.get("voice"), s.get("voice_rate"), s.get("voice_pitch"), s.get("voice_effect"))
     if cle in _voix_cache:
         return _voix_cache[cle]
@@ -4761,15 +4944,7 @@ async def tts_base64(text: str) -> str | None:
             with tempfile.TemporaryDirectory() as tmp:
                 son = Path(await synth(text, os.path.join(tmp, "r.mp3"), s)).read_bytes()
         else:
-            import edge_tts
-
-            son = b""
-            async for m in edge_tts.Communicate(text, s.get("voice") or VOICE, rate=s.get("voice_rate", "+0%"),
-                                                pitch=s.get("voice_pitch", "+0Hz")).stream():
-                if m["type"] == "audio":
-                    son += m["data"]
-            if not son:
-                raise RuntimeError("aucun son reçu")
+            son = await voix_mp3(text, s)
         _voix_cache[cle] = base64.b64encode(son).decode()
         while len(_voix_cache) > 60:
             _voix_cache.pop(next(iter(_voix_cache)))
@@ -4882,7 +5057,7 @@ class SessionMicro:
                     self.mode = "capture"
                     self.audio = bytearray()
                     self.parle, self.t_debut = False, now
-                    await self.lancer(charger_ia())
+                    reveiller()
                     await changer_etat("ecoute")
                 else:
                     return
@@ -4905,7 +5080,7 @@ class SessionMicro:
         self.mode = "capture"
         self.audio = bytearray()
         self.parle, self.t_debut = False, time.time()
-        await self.lancer(charger_ia())  # si l'IA s'était endormie, elle se réveille pendant qu'on parle
+        reveiller()  # si l'IA s'était endormie, elle se réveille pendant qu'on parle
         await changer_etat("ecoute")
         await self.envoyer({"t": "reveil"})
         if bip:
@@ -4934,6 +5109,7 @@ class SessionMicro:
 
     async def traiter_texte(self, question: str, ecoute: float = 0.0) -> None:
         self.mode = "traitement"
+        reveiller()
         await diffuser({"t": "moi", "texte": question})
         await changer_etat("pense")
         try:
@@ -5016,7 +5192,7 @@ def build_web_app():
     from aiohttp import web
 
     allowed_hosts = {f"localhost:{WEB_PORT}", f"127.0.0.1:{WEB_PORT}", f"[::1]:{WEB_PORT}"}
-    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj"}
+    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia"}
 
     @web.middleware
     async def securite(request, handler):
@@ -5234,6 +5410,70 @@ def build_web_app():
         except Exception as exc:  # noqa: BLE001
             return web.json_response({"version": VERSION, "erreur": str(exc)[:200]})
 
+    async def voix(request):
+        """Voix de Jarvis. GET : la liste. POST {n, vitesse, essai} : écouter (essai) ou choisir."""
+        s = load_settings()
+        actuelle = next((i for i, v in enumerate(VOIX) if v[1] == (s.get("voice") or VOICE)
+                         and v[4] == bool(s.get("voice_effect"))), None)
+        if request.method == "GET":
+            return web.json_response({"voix": [v[0] for v in VOIX], "actuelle": actuelle,
+                                      "vitesse": s.get("voice_vitesse", 0)})
+        b = await request.json()
+        n, vit = b.get("n"), b.get("vitesse", 0)
+        if not isinstance(n, int) or not 0 <= n < len(VOIX) or vit not in (-12, 0, 12):
+            return web.json_response({"erreur": "choix invalide"}, status=400)
+        nom, code, debit, hauteur, effet = VOIX[n]
+        essai = {**s, "voice": code, "voice_rate": f"{int(debit.rstrip('%')) + vit:+d}%", "voice_pitch": hauteur,
+                 "voice_effect": effet, "voice_vitesse": vit}
+        son = await tts_base64("Bonjour ! Je suis Jarvis. Voici à quoi ressemble ma voix.", essai)
+        if not son:
+            return web.json_response({"erreur": "Cette voix n'est pas disponible en ce moment."})
+        if not b.get("essai"):
+            save_settings({**load_settings(), **{k: essai[k] for k in ("voice", "voice_rate", "voice_pitch", "voice_effect", "voice_vitesse")}})
+        return web.json_response({"ok": True, "audio": son})
+
+    pull: dict = {}
+
+    async def installer_modele(nom: str) -> None:
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(60, read=600)) as client:
+                async with client.stream("POST", f"{OLLAMA}/api/pull", json={"model": nom}) as r:
+                    r.raise_for_status()
+                    async for ligne in r.aiter_lines():
+                        d = json.loads(ligne) if ligne.strip() else {}
+                        if d.get("error"):
+                            raise RuntimeError(d["error"])
+                        if d.get("total"):
+                            pull["pct"] = round(100 * d.get("completed", 0) / d["total"])
+            save_settings({**load_settings(), "modele_ia": nom})
+            _model_cache.pop("name", None)
+            _mesure.clear()
+            pull["pct"] = 100
+            await liberer_carte_graphique()
+            await ajuster_ia()
+            pull.clear()
+        except Exception as exc:  # noqa: BLE001
+            pull.clear()
+            pull["erreur"] = str(exc)[:200]
+            print(f"Changement d'IA impossible : {exc}", flush=True)
+
+    async def ia(request):
+        """L'IA de Jarvis. GET : modèle et vitesse. POST {modele} : en changer (téléchargée au besoin)."""
+        choix = {"qwen3.5:4b": "Rapide", "qwen3.5:9b": "Intelligente"}
+        if request.method == "POST":
+            nom = str((await request.json()).get("modele", ""))
+            if nom not in choix:
+                return web.json_response({"erreur": "choix invalide"}, status=400)
+            if "pct" not in pull:
+                pull.clear()
+                pull.update(modele=nom, pct=0)
+                t = asyncio.create_task(installer_modele(nom))
+                _bg_tasks.add(t)
+                t.add_done_callback(_bg_tasks.discard)
+        return web.json_response({"choix": choix, "modele": load_settings().get("modele_ia") or MODEL, "mesure": _mesure,
+                                  "installation": pull.get("modele") if "pct" in pull else None, "pct": pull.get("pct"),
+                                  "erreur": pull.get("erreur")})
+
     async def cours_or(request):
         try:
             return web.json_response(await _avec_cache("or", 45, prix_or))
@@ -5312,7 +5552,8 @@ def build_web_app():
     app.add_routes([web.get("/", index), web.get("/auto", page_auto), web.post("/parler", parler), web.post("/ecrire", ecrire),
                     web.post("/recap", recap), web.get("/infos", infos), web.get("/photos", photos), web.get("/routine", routine_texte_tel),
                     web.post("/parler-flux", parler_flux), web.post("/ecrire-flux", ecrire_flux), web.post("/stop", stop), web.post("/reveil", reveil),
-                    web.get("/or", cours_or), web.post("/liste", liste), web.post("/pc", pc), web.get("/maj", maj), web.post("/maj", maj), web.get("/ws", ws_handler)])
+                    web.get("/or", cours_or), web.post("/liste", liste), web.post("/pc", pc), web.get("/maj", maj), web.post("/maj", maj),
+                    web.get("/voix", voix), web.post("/voix", voix), web.get("/ia", ia), web.post("/ia", ia), web.get("/ws", ws_handler)])
     return app
 
 
@@ -5552,6 +5793,7 @@ def main() -> None:
                     return
             await asyncio.to_thread(whisper)
             await llm([{"role": "user", "content": "Réponds seulement : OK."}])
+            await ajuster_ia()
             print("⚡ IA et reconnaissance vocale prêtes.", flush=True)
         except Exception as exc:  # noqa: BLE001
             print(f"Préchauffage : {exc}", flush=True)
