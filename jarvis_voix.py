@@ -71,8 +71,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2026.12.26.5"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
-NOUVEAUTES = "Un cours de trading par jour, et de vraies notifications dans l'appli pour remplacer Telegram."
+VERSION = "2026.12.26.6"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Jarvis te prévient de lui-même, et il peut répondre seulement à ta voix."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -1134,6 +1134,88 @@ def alertes_meteo(w: dict, index: int = 1) -> list[str]:
     return out
 
 
+# --- Conseils : Jarvis croise la météo, l'agenda, les trades et les courriels ---
+
+def marge_route(jour: dict) -> tuple[int, str]:
+    """Minutes de plus à prévoir sur la route, et pourquoi."""
+    if jour.get("code") in (56, 57, 66, 67):
+        return 20, "il y a un risque de verglas"
+    n = jour.get("neige_cm", 0)
+    if n >= 2:
+        return (30 if n >= 15 else 15 if n >= 5 else 10), f"il va tomber environ {n} cm de neige"
+    if jour.get("min", 0) <= -20:
+        return 10, f"il va faire jusqu'à {jour['min']} °C et l'auto aura besoin de se réchauffer"
+    return 0, ""
+
+
+def conseil_demain(evs: list[dict], w: dict | None, now: datetime) -> str:
+    """Conseil pour les rendez-vous de demain, ou « » s'il n'y a rien d'utile à dire."""
+    dem = sorted((e for e in evs if e["start"].date() == now.date() + timedelta(days=1) and not e["all_day"]), key=lambda e: e["start"])
+    if not dem:
+        return ""
+    e, out = dem[0], []
+    marge, raison = marge_route(w["jours"][1]) if w and len(w.get("jours", [])) > 1 else (0, "")
+    if marge:
+        out.append(f"Demain, {raison}. Si tu te déplaces pour « {e['title']} » à {fmt_hour(e['start'])}, pars environ {marge} minutes plus tôt.")
+    elif e["start"].hour < 9:
+        out.append(f"Ça commence tôt demain : « {e['title']} » à {fmt_hour(e['start'])}.")
+    for x, y in zip(dem, dem[1:]):
+        if y["start"] - x["start"] < timedelta(minutes=30):
+            out.append(f"Attention, deux rendez-vous sont très proches demain : « {x['title']} » à {fmt_hour(x['start'])} et "
+                       f"« {y['title']} » à {fmt_hour(y['start'])}.")
+            break
+    return " ".join(out)
+
+
+def conseils_jour(mails: list[dict], trades: list[dict], now: datetime, faits: list[str]) -> tuple[str, list[str]]:
+    """Ce qui traîne : courriels importants pas ouverts, trades oubliés. Chaque chose est dite une seule fois."""
+    out, cles = [], []
+    vieux = [m for m in mails if m.get("unread") and m.get("categorie") == "important" and m.get("date")
+             and timedelta(hours=24) <= now - m["date"] <= timedelta(days=7) and f"mail{m['uid']}" not in faits]
+    if vieux:
+        cles += [f"mail{m['uid']}" for m in vieux]
+        out.append(f"Tu n'as pas encore ouvert {'un courriel important' if len(vieux) == 1 else f'{len(vieux)} courriels importants'} : "
+                   + " ; ".join(f"{m['from']}, « {m['subject']} »" for m in vieux[:3]) + ".")
+    for t in trades:
+        if t.get("sortie") is None and now - datetime.fromisoformat(t["ouvert"]) > timedelta(hours=24) and f"trade{t['id']}" not in faits:
+            cles.append(f"trade{t['id']}")
+            out.append(f"Ton trade sur {'l' + chr(39) + 'or' if t['instrument'] == 'Or' else 'le ' + t['instrument']} à {_fr(t['entree'])} est encore ouvert dans ton journal. "
+                       "Si tu l'as fermé, dis-moi à quel prix.")
+    return " ".join(out), cles
+
+
+def conseil_or(d: dict, trades: list[dict]) -> str:
+    """Gros mouvement de l'or : 1,5 %, ou 1 % s'il y a un trade ouvert dans le journal. Un fait, pas un signal."""
+    ouvert = next((t for t in trades if t["instrument"] == "Or" and t.get("sortie") is None), None)
+    if d.get("pct") is None or d.get("vieux") or abs(d["pct"]) < (1.0 if ouvert else 1.5):
+        return ""
+    return (f"L'or a {'monté' if d['pct'] > 0 else 'baissé'} de {_fr(abs(d['pct']))} % depuis {d['depuis']} : il est à {_fr(d['prix'], 0)} dollars US."
+            + (f" Tu as un trade ouvert à {_fr(ouvert['entree'])} dans ton journal." if ouvert else ""))
+
+
+Q_CONSEILS = re.compile(r"\b(?:qu.est[- ]ce que|ce que|quoi) je (?:devrais|dois|devrait) savoir\b|\b(?:des|tes|un) conseils? pour demain\b"
+                        r"|\bprepare[- ]moi pour demain\b")
+
+
+async def tous_les_conseils() -> str:
+    s, now = load_settings(), datetime.now().astimezone()
+
+    async def essaie(ok, fn, *args):
+        try:
+            return await asyncio.to_thread(fn, *args) if ok else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    evs, w, mails, d = await asyncio.gather(
+        essaie(s.get("ics_url") or google_connecte(), fetch_events, s, 1), essaie(s.get("lat"), weather_data, s),
+        essaie(s.get("email"), fetch_emails, s, 15), essaie(True, prix_or))
+    trades = _load(TRADES, [])
+    bouts = [conseil_demain(evs or [], w, now), conseils_jour(mails or [], trades, now, [])[0], conseil_or(d or {}, trades)]
+    if w and not bouts[0]:
+        bouts[0] = " ".join(alertes_meteo(w, 1))
+    return " ".join(b for b in bouts if b) or "Rien de spécial : ta journée de demain a l'air tranquille."
+
+
 # --- Canadiens (API publique de la LNH) ------------------------------------
 
 def nhl_info(equipe: str = "MTL") -> dict:
@@ -1730,6 +1812,8 @@ def ecran_telephone(q: str) -> tuple[str, str] | None:
         return "stationner", "Je retiens l'endroit sur ton cell."
     if Q_CHAR.search(a):
         return "char", "Voici où est ton char."
+    if Q_APPRENDS_VOIX.search(a):
+        return "reglages", "C'est dans les réglages, sous « Reconnaître ma voix »."
     if Q_TRADUCTEUR.search(a):
         return "traduire", "Le traducteur est ouvert."
     if re.search(r"\b(?:cours|lecon) (?:du jour|de trading)\b|\bapprends?[- ]moi (?:a trader|le trading)\b"
@@ -2785,6 +2869,134 @@ def _vocabulaire() -> str:
                       "rappelle-moi", "Spotify", load_settings().get("city_label") or "Québec", *noms]) + "."
 
 
+# ---------------------------------------------------------------------------
+# Reconnaître la voix de son propriétaire (tout se passe sur le PC ; confort, pas une serrure)
+# ---------------------------------------------------------------------------
+
+OREILLE = HOME / "reconnaissance_voix.onnx"
+OREILLE_URL = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/"
+               "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx")
+OREILLE_SHA = "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b"
+MA_VOIX = HOME / "ma_voix.json"
+SEUIL_VOIX, SEUIL_COURT = 0.40, 0.33   # mesurés sur 10 voix ; plus souple si la phrase dure moins de 1,2 s
+_oreille: dict = {"etat": "", "essais": {}}
+
+
+def oreille_prete() -> bool:
+    import importlib.util
+
+    return OREILLE.exists() and importlib.util.find_spec("sherpa_onnx") is not None
+
+
+def preparer_oreille() -> None:
+    """Installe l'outil et le modèle (28 Mo) la première fois, en vérifiant que le fichier est le bon."""
+    import hashlib
+
+    installer_paquet("sherpa_onnx", "sherpa-onnx")
+    if not OREILLE.exists():
+        r = httpx.get(OREILLE_URL, timeout=300, follow_redirects=True)
+        r.raise_for_status()
+        if hashlib.sha256(r.content).hexdigest() != OREILLE_SHA:
+            raise RuntimeError("le fichier téléchargé n'est pas le bon")
+        tmp = OREILLE.with_suffix(".tmp")
+        tmp.write_bytes(r.content)
+        os.replace(tmp, OREILLE)
+
+
+def _parole(x):
+    """Garde seulement les moments où on parle (enlève les silences)."""
+    import numpy as np
+
+    n = 320
+    if len(x) < n * 5:
+        return x[:0]
+    blocs = x[:len(x) // n * n].reshape(-1, n)
+    force = np.sqrt((blocs ** 2).mean(1))
+    garde = force > max(0.003, float(np.percentile(force, 95)) * 0.12)
+    garde = np.convolve(garde, np.ones(7), "same") > 0   # un peu de marge autour des mots
+    return blocs[garde].reshape(-1)
+
+
+def empreinte_voix(x):
+    """(empreinte de la voix, secondes de parole) pour un son 16 kHz entre -1 et 1. Empreinte None si trop court."""
+    import numpy as np
+
+    x = _parole(np.asarray(x, dtype=np.float32))
+    duree = len(x) / 16000
+    if duree < 0.5:
+        return None, duree
+    if "outil" not in _oreille:
+        import sherpa_onnx
+
+        _oreille["outil"] = sherpa_onnx.SpeakerEmbeddingExtractor(
+            sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(OREILLE), num_threads=2))
+    flux = _oreille["outil"].create_stream()
+    flux.accept_waveform(16000, x)
+    flux.input_finished()
+    e = np.array(_oreille["outil"].compute(flux), dtype=np.float32)
+    return e / (np.linalg.norm(e) + 1e-9), duree
+
+
+def lire_son(path: str):
+    import numpy as np
+
+    r = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", path, "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
+                       capture_output=True, check=True, timeout=30)
+    return np.frombuffer(r.stdout, dtype=np.float32)
+
+
+def comparer_voix(x, canal: str) -> tuple[float | None, float]:
+    """(ressemblance avec la voix apprise sur ce micro, durée). None si on ne peut pas juger."""
+    import numpy as np
+
+    prof = _load(MA_VOIX, {}).get(canal)
+    if not prof or not oreille_prete():
+        return None, 0.0
+    e, duree = empreinte_voix(x)
+    if e is None:
+        return None, duree
+    centre = np.mean(np.array(prof, dtype=np.float32), 0)
+    return float(e @ (centre / np.linalg.norm(centre))), duree
+
+
+def voix_refusee(x, canal: str) -> bool:
+    """Vrai seulement si « répondre seulement à moi » est allumé et que c'est clairement quelqu'un d'autre.
+    Au moindre problème technique, Jarvis répond : il ne doit jamais devenir sourd."""
+    if not load_settings().get("voix_seul"):
+        return False
+    try:
+        score, duree = comparer_voix(x, canal)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Reconnaissance de la voix : {exc}", flush=True)
+        return False
+    if score is None:
+        return False
+    refus = score < (SEUIL_COURT if duree < 1.2 else SEUIL_VOIX)
+    if refus:
+        print(f"🔒 Voix inconnue ({canal}, ressemblance {score:.2f}) : je ne réponds pas.", flush=True)
+    return refus
+
+
+def apprendre_phrase(x, canal: str) -> dict:
+    """Ajoute une des 3 phrases d'apprentissage. À la 3e, vérifie qu'elles vont ensemble et enregistre."""
+    e, duree = empreinte_voix(x)
+    essais = _oreille["essais"].setdefault(canal, [])
+    if e is None or duree < 1.5:
+        return {"erreur": "C'était trop court. Parle pendant au moins 2 ou 3 secondes.", "reste": 3 - len(essais)}
+    essais.append(e)
+    if len(essais) < 3:
+        return {"ok": True, "reste": 3 - len(essais)}
+    _oreille["essais"].pop(canal)
+    if min(float(essais[i] @ essais[j]) for i, j in ((0, 1), (0, 2), (1, 2))) < 0.35:
+        return {"erreur": "Les trois phrases ne se ressemblent pas assez. Recommence dans un endroit calme.", "reste": 3}
+    _save(MA_VOIX, {**_load(MA_VOIX, {}), canal: [[round(float(v), 5) for v in e] for e in essais]})
+    os.chmod(MA_VOIX, 0o600)
+    return {"ok": True, "reste": 0}
+
+
+Q_APPRENDS_VOIX = re.compile(r"\b(?:apprends?|enregistre|memorise|reconnais)\s+(?:a reconnaitre\s+)?ma voix\b")
+
+
 def nettoyer_son(path: str) -> str:
     """Son du téléphone : enlève le grondement de l'auto et remonte les voix basses. Retourne l'original si ça échoue."""
     out = path + ".propre.wav"
@@ -3182,7 +3394,7 @@ async def dire_phrases(source, ecoute: float = 0.0) -> str:
 NOTIFS, PUSH = HOME / "notifications.json", HOME / "push.json"
 PUSH_HOTES = ("web.push.apple.com", "fcm.googleapis.com", "updates.push.services.mozilla.com")
 TYPES_NOTIFS = {"courriel": "Nouveaux courriels", "resume": "Résumés matin et soir", "meteo": "Alertes météo",
-                "hockey": "Résultats des Canadiens", "cours": "Cours de trading du jour"}
+                "hockey": "Résultats des Canadiens", "cours": "Cours de trading du jour", "conseil": "Conseils de Jarvis", "or": "Gros mouvements de l'or"}
 
 
 def telegram_actif() -> bool:
@@ -3201,23 +3413,27 @@ def _unb64(t: str) -> bytes:
     return base64.urlsafe_b64decode(t + "=" * (-len(t) % 4))
 
 
-def preparer_crypto() -> None:
-    """La bibliothèque de chiffrement ; installée toute seule la première fois."""
+def installer_paquet(module: str, paquet: str) -> None:
+    """Ajoute une bibliothèque Python à Jarvis si elle manque (une seule fois)."""
     import importlib
 
     try:
-        importlib.import_module("cryptography")
+        importlib.import_module(module)
         return
     except ImportError:
         pass
     uv = shutil.which("uv") or str(Path.home() / ".local/bin/uv")
-    cmd = [uv, "pip", "install", "--python", sys.executable, "cryptography"] if os.path.exists(uv) else [
-        sys.executable, "-m", "pip", "install", "cryptography"]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    cmd = [uv, "pip", "install", "--python", sys.executable, paquet] if os.path.exists(uv) else [
+        sys.executable, "-m", "pip", "install", paquet]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if r.returncode != 0:
         raise RuntimeError("installation impossible : " + (r.stderr.strip().splitlines() or ["?"])[-1][:150])
     importlib.invalidate_caches()
-    importlib.import_module("cryptography")
+    importlib.import_module(module)
+
+
+def preparer_crypto() -> None:
+    installer_paquet("cryptography", "cryptography")
 
 
 def _cles_push() -> dict:
@@ -3833,6 +4049,8 @@ async def intention(question: str) -> str | None:
         return await demander_reponse((m.group("qui") or "").strip() or None)
     if (r := gerer_trades(question)) is not None:
         return r
+    if Q_CONSEILS.search(_sans_accents(question).replace("’", "'")):
+        return await tous_les_conseils()
     if e := ecran_telephone(question):
         return e[1] if e[0].startswith("lecon") else "Demande-le-moi sur ton cell : ça se passe là-bas."
     if Q_MAJ.match(question):
@@ -4226,7 +4444,8 @@ async def watcher(app) -> None:
     seen_uid = 0
     last_morning = None
     last_mail_check = 0.0
-    last_nhl_check = 0.0
+    last_nhl_check = last_or = 0.0
+    marge_jour: tuple = (None, 0)
     etat = _load(ETAT, {})
 
     while True:
@@ -4248,11 +4467,17 @@ async def watcher(app) -> None:
                                 _trajets[key] = None
                         mins = _trajets.get(key)
                         if mins and mins >= 5:
-                            depart = e["start"] - timedelta(minutes=mins + 10)
+                            if marge_jour[0] != now.date():   # neige ou verglas aujourd'hui : on part plus tôt
+                                try:
+                                    marge_jour = (now.date(), marge_route((await asyncio.to_thread(weather_data, s))["jours"][0])[0] if s.get("lat") else 0)
+                                except Exception:  # noqa: BLE001
+                                    marge_jour = (None, 0)
+                            depart = e["start"] - timedelta(minutes=mins + 10 + marge_jour[1])
                             if depart <= now:
                                 reminded.add(f"depart|{key}")
                                 await annoncer(app.bot, f"🚗 Il est temps de partir pour {e['title']} à "
-                                               f"{fmt_hour(e['start'])} : le trajet prend environ {mins} minutes.",
+                                               f"{fmt_hour(e['start'])} : le trajet prend environ {mins} minutes"
+                                               + (f", plus {marge_jour[1]} à cause de la météo." if marge_jour[1] else "."),
                                                titre="C'est l'heure de partir")
                     if e["all_day"] or key in reminded:
                         continue
@@ -4329,13 +4554,41 @@ async def watcher(app) -> None:
         except Exception as exc:  # noqa: BLE001
             print(f"Résumé du soir : {exc}", flush=True)
 
-        try:  # alertes météo pour demain
-            if s.get("lat") and a_l_heure("heure_alertes", "18:00"):
-                alertes = alertes_meteo(await asyncio.to_thread(weather_data, s), 1)
+        try:  # demain : alertes météo + conseil pour le premier rendez-vous, dans un seul message
+            if a_l_heure("heure_alertes", "18:00"):
+                w = await asyncio.to_thread(weather_data, s) if s.get("lat") else None
+                evs = await asyncio.to_thread(fetch_events, s, 1) if s.get("ics_url") or google_connecte() else []
+                off, c = s.get("notifs_off", []), conseil_demain(evs, w, now)
+                alertes = alertes_meteo(w, 1) if w and "meteo" not in off else []
+                c = "" if "conseil" in off else c
                 if alertes:
-                    await annoncer(app.bot, "Alerte météo : " + " ".join(alertes), "meteo", "Alerte météo")
+                    await annoncer(app.bot, "Alerte météo : " + " ".join([*alertes, c]).strip(), "meteo", "Alerte météo")
+                elif c:
+                    await annoncer(app.bot, c, "conseil", "Pour demain")
         except Exception as exc:  # noqa: BLE001
             print(f"Alertes météo : {exc}", flush=True)
+
+        try:  # ce qui traîne : courriels importants, trades oubliés
+            if "conseil" not in s.get("notifs_off", []) and a_l_heure("heure_conseils", "17:00"):
+                mails = await asyncio.to_thread(fetch_emails, s, 25) if s.get("email") else []
+                texte, cles = conseils_jour(mails, _load(TRADES, []), now, etat.get("conseils", []))
+                if texte:
+                    etat["conseils"] = (etat.get("conseils", []) + cles)[-200:]
+                    _save(ETAT, etat)
+                    await annoncer(app.bot, texte, "conseil", "Jarvis te rappelle")
+        except Exception as exc:  # noqa: BLE001
+            print(f"Conseils : {exc}", flush=True)
+
+        try:  # gros mouvement de l'or (une fois par jour, le jour en semaine)
+            if ("or" not in s.get("notifs_off", []) and now.weekday() < 5 and 8 <= now.hour < 21 and etat.get("or_dit") != aujourd
+                    and time.time() - last_or > 1200):
+                last_or = time.time()
+                if texte := conseil_or(await asyncio.to_thread(prix_or), _load(TRADES, [])):
+                    etat["or_dit"] = aujourd
+                    _save(ETAT, etat)
+                    await annoncer(app.bot, texte, "or", "L'or bouge", "trading")
+        except Exception as exc:  # noqa: BLE001
+            print(f"Or : {exc}", flush=True)
 
         try:  # anniversaires (le jour même, à 9 h)
             if a_l_heure("heure_anniv", "09:00"):
@@ -4806,6 +5059,10 @@ PAGE_AUTO = r"""<!doctype html>
   <h2>Cerveau de Jarvis</h2>
   <div class="segments" id="cerveau"></div>
   <div class="sous" id="iaTexte" style="font-size:14px"></div>
+  <h2>Reconnaître ma voix</h2>
+  <div class="bloc" id="mvBloc"><button class="rang" id="mvSeul"><span>Répondre seulement à moi<small id="mvTexte">Vérification…</small></span><i class="bascule"></i></button>
+    <button class="rang" id="mvApprendre"><span id="mvAction">Apprendre ma voix</span></button><button class="rang" id="mvEssai" hidden><span>Essayer<small id="mvResultat">Dites n'importe quelle phrase</small></span></button><button class="rang" id="mvEffacer" hidden><span>Effacer ma voix</span></button></div>
+  <div class="bloc texte" id="mvEcran" hidden><p class="sous" id="mvEtape"></p><p id="mvPhrase" style="font-size:20px;font-weight:600"></p><button class="grandBouton dyn" id="mvParler">Lire la phrase</button><button class="grandBouton second dyn" id="mvAnnuler">Annuler</button></div>
   <h2>Votre voix</h2>
   <div class="bloc">
     <button class="rang" id="conv"><span>Conversation continue<small>Jarvis réécoute après sa réponse</small></span><i class="bascule"></i></button>
@@ -5115,6 +5372,7 @@ async function lireFlux(r, monJeton) {
         const d = JSON.parse(ligne);
         if (d.t === 'fin' && d.temps) { const t = d.temps, f = x => x == null ? '–' : String(x).replace('.', ',');
           $('chrono').textContent = `Écoute ${f(t.ecoute)} s · réflexion ${f(t.ia)} s · voix ${f(t.voix)} s`; }
+        if (d.t === 'inconnu') toast('Voix inconnue : Jarvis n\'a pas répondu');
         if (d.t === 'ecran') { if (d.v === 'stationner') retenirChar(); else if (d.v === 'char' || !enConduite) { if (enConduite) conduire(false); if (d.v === 'lecon_code') { matiere = 'code'; montrer('lecon'); } else { if (d.v === 'lecon') matiere = 'trading'; montrer(d.v); } } }
         if (d.t === 'photos' && !enConduite) { afficherPhotos(d.q); majOnglets(); }
         if (d.t === 'question') { question = d.v; if (question) { bulle(question, 'moi'); $('transcription').textContent = '« ' + question + ' »'; if (enConduite) $('cTexte').textContent = '« ' + question + ' »'; } }
@@ -5140,6 +5398,7 @@ async function lireFlux(r, monJeton) {
 async function envoyerAudio() {
   const tr = traduit; traduit = null;
   if (!(enreg && enreg._parle)) { changeEtat('repos'); return; }
+  if (tr && tr.voix) return envoyerVoix(tr.voix);
   if (tr) return envoyerTraduction(tr);
   const monJeton = ++jeton;
   changeEtat('pense'); bip(660, 0.08);
@@ -5346,7 +5605,30 @@ async function chargerIa(d) { clearTimeout(tIa);
     [m.mots_s ? `Environ ${Math.round(m.mots_s)} mots par seconde` : '', m.gpu != null ? `${Math.round(m.gpu * 100)} % sur la carte graphique` : ''].filter(Boolean).join(' · ') || '« Rapide » répond plus vite, « Intelligente » comprend mieux.';
   if (d.installation) tIa = setTimeout(chargerIa, 2000); }
 $('cerveau').onclick = async e => { const b = e.target.closest('[data-m]'); if (!b || b.getAttribute('aria-pressed') === 'true') return; try { chargerIa(await poster('/ia', { modele: b.dataset.m })); } catch (x) { toast('Le PC ne répond pas'); } };
-document.querySelector('nav [data-vue=reglages]').addEventListener('click', () => { chargerVoix(); chargerIa(); });
+document.querySelector('nav [data-vue=reglages]').addEventListener('click', () => { chargerVoix(); chargerIa(); chargerMaVoix(); });
+
+/* ---------- Reconnaître ma voix ---------- */
+const PHRASES = ['Bonjour Jarvis, aujourd\'hui je t\'apprends à reconnaître ma voix, et c\'est assez drôle.', 'Demain matin, je veux savoir la météo et mes rendez-vous avant de partir.', 'Quand je rentre à la maison, mets de la musique et dis-moi ce qui reste à faire.'];
+let mv = null, mvN = 0;
+async function chargerMaVoix(d) { try { mv = d || await (await fetch('/mavoix', { headers: entetes(), credentials: 'same-origin' })).json(); } catch (e) { return; }
+  $('mvSeul').setAttribute('aria-pressed', mv.seul); $('mvTexte').textContent = !mv.cell && !mv.pc ? 'Apprenez-lui d\'abord votre voix' : (mv.cell ? 'Cell : appris' : 'Cell : pas encore') + ' · ' + (mv.pc ? 'PC : appris' : 'PC : dites-lui « apprends ma voix »');
+  $('mvAction').textContent = mv.cell ? 'Recommencer l\'apprentissage' : 'Apprendre ma voix (3 phrases)'; $('mvEssai').hidden = !mv.cell; $('mvEffacer').hidden = !mv.cell && !mv.pc; }
+async function agirVoix(b) { try { const d = await poster('/mavoix', b); if (d.erreur) toast(d.erreur); chargerMaVoix(d); return d; } catch (e) { toast('Le PC ne répond pas'); return null; } }
+$('mvSeul').onclick = () => { if (mv) agirVoix({ action:'seul', oui:!mv.seul }); };
+let mvPret = 0; $('mvEffacer').onclick = () => { if (Date.now() - mvPret > 4000) { mvPret = Date.now(); toast('Touchez encore pour effacer votre voix'); } else { mvPret = 0; agirVoix({ action:'effacer' }); } };
+function mvEtape(n) { mvN = n; $('mvEtape').textContent = `Phrase ${n + 1} sur 3. Touchez le bouton, puis lisez à voix haute, normalement.`; $('mvPhrase').textContent = PHRASES[n]; $('mvParler').hidden = false; }
+$('mvApprendre').onclick = async () => { let d = await agirVoix({ action:'preparer' }); if (!d) return; $('mvEcran').hidden = false; $('mvBloc').hidden = true; $('mvPhrase').textContent = ''; $('mvParler').hidden = true;
+  while (!d.pret && !$('mvEcran').hidden) { if (d.etat && d.etat.startsWith('erreur')) { toast(d.etat); mvFin(); return; } $('mvEtape').textContent = 'Je me prépare. La première fois, ça peut prendre une minute ou deux…'; await new Promise(ok => setTimeout(ok, 2500)); try { d = await (await fetch('/mavoix', { headers: entetes(), credentials: 'same-origin' })).json(); } catch (e) {} }
+  if (!$('mvEcran').hidden) mvEtape(0); };
+function mvFin() { $('mvEcran').hidden = true; $('mvBloc').hidden = false; chargerMaVoix(); }
+$('mvAnnuler').onclick = () => { if (etat !== 'repos') arreter(); mvFin(); };
+async function parlerVoix(quoi) { try { await preparer(); if (etat === 'ecoute') { finirEcoute(true); return; } if (etat !== 'repos') return; traduit = { voix: quoi }; ecouter(); } catch (e) { toast('Micro refusé. Allez dans Réglages → Safari → Micro → Autoriser.'); } }
+$('mvParler').onclick = () => parlerVoix('phrase'); $('mvEssai').onclick = () => parlerVoix('essai');
+async function envoyerVoix(quoi) { const monJeton = ++jeton; changeEtat('pense'); $('statut').textContent = 'J\'écoute votre voix'; const blob = new Blob(morceaux, { type: enreg.mimeType || 'audio/mp4' });
+  try { const d = await (await fetch('/mavoix' + (quoi === 'essai' ? '?essai=1' : ''), { method:'POST', headers: entetes({ 'Content-Type': blob.type }), body: blob, credentials:'same-origin' })).json(); if (monJeton !== jeton) return; changeEtat('repos');
+    if (quoi === 'essai') { $('mvResultat').textContent = d.erreur || (d.reconnu ? 'C\'est bien vous !' : 'Pas reconnu. Réessayez, ou recommencez l\'apprentissage.') + ` (ressemblance ${Math.round(Math.max(0, d.score) * 100)} %)`; return; }
+    if (d.erreur) toast(d.erreur); if (d.reste === 0) { toast('Je connais votre voix !'); mvFin(); } else mvEtape(3 - d.reste);
+  } catch (e) { if (monJeton === jeton) { toast('Le PC ne répond pas'); changeEtat('repos'); } } }
 
 /* ---------- Mise à jour ---------- */
 let majVersion = '', majDispo = false, majEnCours = false;
@@ -5953,14 +6235,56 @@ class SessionMicro:
                 w.setsampwidth(2)
                 w.setframerate(16000)
                 w.writeframes(pcm)
-            question = await asyncio.to_thread(transcribe, path, True)
+            import numpy as np
+
+            x = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768
+            if time.time() < _oreille.get("pc_jusqua", 0):   # « apprends ma voix » : cette phrase sert de modèle
+                await self.apprendre(x)
+                return
+            question, refus = await asyncio.gather(asyncio.to_thread(transcribe, path, True),
+                                                   asyncio.to_thread(voix_refusee, x, "pc"))
         ecoute = time.perf_counter() - t0
+        if refus:
+            await diffuser({"t": "erreur", "texte": "Voix inconnue : je n'ai pas répondu."})
+            self.mode = "veille"
+            await changer_etat("repos")
+            return
+        if question and Q_APPRENDS_VOIX.search(_sans_accents(question)):
+            await diffuser({"t": "moi", "texte": question})
+            await self.repondre("Un instant, je me prépare." if not oreille_prete() else "D'accord.")
+            try:
+                await asyncio.to_thread(preparer_oreille)
+            except Exception as exc:  # noqa: BLE001
+                await self.repondre(f"Je n'ai pas pu me préparer : {exc}")
+                await self.apres_reponse()
+                return
+            _oreille["essais"].pop("pc", None)
+            _oreille["pc_jusqua"] = time.time() + 180
+            await self.repondre("Dis-moi une phrase de trois ou quatre secondes. Par exemple, ce que tu as fait aujourd'hui.")
+            await self.apres_reponse(12)
+            return
         if not question:
             await diffuser({"t": "jarvis", "texte": "Je n'ai pas compris, pouvez-vous répéter ?"})
             await speak_on_pc("Je n'ai pas compris, pouvez-vous répéter ?", wait=True)
             await self.apres_reponse()
             return
         await self.traiter_texte(question, ecoute)
+
+    async def repondre(self, texte: str) -> None:
+        await diffuser({"t": "jarvis", "texte": texte})
+        await speak_on_pc(texte, wait=True)
+
+    async def apprendre(self, x) -> None:
+        d = await asyncio.to_thread(apprendre_phrase, x, "pc")
+        if d.get("erreur"):
+            await self.repondre(d["erreur"])
+        elif d["reste"]:
+            await self.repondre("Encore une autre phrase." if d["reste"] == 2 else "Parfait. Une dernière.")
+        else:
+            _oreille["pc_jusqua"] = 0
+            await self.repondre("C'est fait, je connais ta voix. Pour que je réponde seulement à toi, active l'option dans "
+                                "les réglages de l'appli." if not load_settings().get("voix_seul") else "C'est fait, je connais ta voix.")
+        await self.apres_reponse(12 if time.time() < _oreille.get("pc_jusqua", 0) else 6)
 
     async def traiter_texte(self, question: str, ecoute: float = 0.0) -> None:
         self.mode = "traitement"
@@ -5980,10 +6304,10 @@ class SessionMicro:
             await diffuser({"t": "erreur", "texte": msg})
         await self.apres_reponse()
 
-    async def apres_reponse(self) -> None:
+    async def apres_reponse(self, attente: int = 6) -> None:
         # Après une réponse, on écoute encore quelques secondes sans « Hey Jarvis » (conversation naturelle).
         if self.mains_libres:
-            self.mode, self.cooldown = "suivi", time.time() + 6
+            self.mode, self.cooldown = "suivi", time.time() + attente
             await changer_etat("suivi")
         else:
             self.mode = "veille"
@@ -6047,7 +6371,7 @@ def build_web_app():
     from aiohttp import web
 
     allowed_hosts = {f"localhost:{WEB_PORT}", f"127.0.0.1:{WEB_PORT}", f"[::1]:{WEB_PORT}"}
-    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire", "/notifs", "/icone.png", "/sw.js", "/manifest.webmanifest"}
+    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire", "/notifs", "/icone.png", "/sw.js", "/manifest.webmanifest", "/mavoix"}
 
     @web.middleware
     async def securite(request, handler):
@@ -6207,7 +6531,14 @@ def build_web_app():
             with tempfile.TemporaryDirectory() as tmp:
                 path = os.path.join(tmp, "micro" + ext)
                 Path(path).write_bytes(data)
-                question = await asyncio.to_thread(transcrire_telephone, path)
+                async def verifier():
+                    return load_settings().get("voix_seul") and await asyncio.to_thread(lambda: voix_refusee(lire_son(path), "cell"))
+
+                question, refus = await asyncio.gather(asyncio.to_thread(transcrire_telephone, path), verifier(), return_exceptions=True)
+                if isinstance(question, BaseException):
+                    raise question
+                if refus is True:
+                    return web.Response(text='{"t": "inconnu"}\n{"t": "fin"}\n', content_type="application/x-ndjson")
         return await reponse_flux(request, question, time.perf_counter() - t1)
 
     async def ecrire_flux(request):
@@ -6410,6 +6741,57 @@ def build_web_app():
         return web.json_response({"messages": _load(NOTIFS, [])[::-1][:60], "genres": {k: [v, k not in off] for k, v in TYPES_NOTIFS.items()},
                                   "abonnes": len(_load(PUSH, {}).get("abonnes", [])), "cle": cle, "telegram": telegram_actif(), "token": bool(TOKEN)})
 
+    async def ma_voix(request):
+        """Apprendre, essayer ou effacer la voix du propriétaire. Son en POST : une phrase (ou ?essai=1)."""
+        def etat(**k):
+            v = _load(MA_VOIX, {})
+            return web.json_response({"cell": "cell" in v, "pc": "pc" in v, "seul": bool(load_settings().get("voix_seul")),
+                                      "pret": oreille_prete(), "etat": _oreille["etat"], **k})
+
+        async def preparation():
+            try:
+                await asyncio.to_thread(preparer_oreille)
+                _oreille["etat"] = ""
+            except Exception as exc:  # noqa: BLE001
+                _oreille["etat"] = f"erreur : {exc}"[:200]
+
+        if request.method == "GET":
+            return etat()
+        if request.content_type == "application/json":
+            b = await request.json()
+            if b.get("action") == "preparer":
+                _oreille["essais"].pop("cell", None)
+                if not oreille_prete() and _oreille["etat"] != "installation":
+                    _oreille["etat"] = "installation"
+                    t = asyncio.create_task(preparation())
+                    _bg_tasks.add(t)
+                    t.add_done_callback(_bg_tasks.discard)
+            elif b.get("action") == "seul":
+                if b.get("oui") and not _load(MA_VOIX, {}):
+                    return etat(erreur="Apprends-moi d'abord ta voix.")
+                save_settings({**load_settings(), "voix_seul": bool(b.get("oui"))})
+            elif b.get("action") == "effacer":
+                MA_VOIX.unlink(missing_ok=True)
+                save_settings({**load_settings(), "voix_seul": False})
+            else:
+                return etat(erreur="action inconnue")
+            return etat()
+        if not oreille_prete():
+            return etat(erreur="Je ne suis pas encore prêt.")
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "voix")
+                Path(path).write_bytes(await request.read())
+                x = await asyncio.to_thread(lire_son, path)
+            if request.query.get("essai"):
+                score, duree = await asyncio.to_thread(comparer_voix, x, "cell")
+                if score is None:
+                    return etat(erreur="Je n'ai pas assez entendu.")
+                return etat(reconnu=score >= (SEUIL_COURT if duree < 1.2 else SEUIL_VOIX), score=round(score, 2))
+            return etat(**await asyncio.to_thread(apprendre_phrase, x, "cell"))
+        except Exception as exc:  # noqa: BLE001
+            return etat(erreur=f"Son illisible ({type(exc).__name__}).")
+
     async def fichier_appli(request):
         import base64
 
@@ -6548,7 +6930,7 @@ def build_web_app():
                     web.get("/voix", voix), web.post("/voix", voix), web.get("/ia", ia), web.post("/ia", ia),
                     web.get("/trades", trades), web.post("/trades", trades), web.get("/lecon", lecon), web.post("/lecon", lecon),
                     web.get("/notifs", notifs), web.post("/notifs", notifs), web.get("/icone.png", fichier_appli), web.get("/sw.js", fichier_appli),
-                    web.get("/manifest.webmanifest", fichier_appli), web.post("/papier", papier), web.post("/agenda", agenda_ajout), web.post("/traduire", traduction), web.get("/ws", ws_handler)])
+                    web.get("/manifest.webmanifest", fichier_appli), web.get("/mavoix", ma_voix), web.post("/mavoix", ma_voix), web.post("/papier", papier), web.post("/agenda", agenda_ajout), web.post("/traduire", traduction), web.get("/ws", ws_handler)])
     return app
 
 
