@@ -3707,12 +3707,18 @@ PAGE_AUTO = r"""<!doctype html>
   :root { --bg:#060b12; --text:#e6f3f9; --muted:#93acba; --cyan:#4fd6ff; --amber:#ffb547; --red:#ff7b7b; --vert:#4fe0a0;
           --white:#ffffff; --panel:#0f1a26; --panel2:#162433; --line:#1d2f40; --nav:84px; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
-  html { background:var(--bg); -webkit-text-size-adjust:100%; } html, body { margin:0; min-height:100%; }
+  html { background:var(--bg); -webkit-text-size-adjust:100%; } html, body { margin:0; height:var(--h, 100dvh); overflow:hidden; overscroll-behavior:none; }
   body { color:var(--text); font:16px/1.4 -apple-system, "SF Pro Text", system-ui, sans-serif; user-select:none; -webkit-user-select:none;
          background:radial-gradient(120% 60% at 50% -10%, #10324a 0%, transparent 70%) no-repeat var(--bg); }
   button { font:inherit; color:inherit; } svg.ic { width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; display:block; }
   .chiffres { font-variant-numeric:tabular-nums; }
 /*DYN_CSS*/
+  /* L'écran est un cadre de hauteur connue et rien n'est « fixed » : après le clavier, l'iPhone peut décaler
+     les éléments fixed (menu resté au milieu de l'écran). C'est #defile qui défile, pas la page. */
+  #appli { position:absolute; top:0; left:0; right:0; height:var(--h, 100dvh); overflow:hidden; }
+  #defile { position:absolute; inset:0; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; }
+  #sujet, #visionneuse, #balayage { position:absolute; }
+  #appli.clavier nav, #appli.clavier #barre { display:none; } #appli.clavier .saisie { bottom:0; } #appli.clavier #sujet { padding-bottom:20px; }
   /* Le téléphone garde les cartes partagées, en plus lisible */
   .vue { max-width:560px; margin:0 auto; padding:calc(env(safe-area-inset-top) + 14px) 16px calc(var(--nav) + env(safe-area-inset-bottom) + 90px); }
   .vue[hidden], #conduite[hidden], #barre[hidden] { display:none; }
@@ -3733,6 +3739,7 @@ PAGE_AUTO = r"""<!doctype html>
   #hTexte { white-space:normal; }
   #cMeteo { grid-column:1/-1; min-height:0; }
   body:not(.repos) .saisie { visibility:hidden; }
+  body:not(.discussion) .saisie { display:none; }
   #cOr .rangee { display:flex; align-items:flex-end; justify-content:space-between; gap:14px; } #cOr canvas { width:42%; height:44px; }
   .hausse { color:var(--vert) !important; } .baisse { color:var(--red) !important; }
 
@@ -3755,7 +3762,7 @@ PAGE_AUTO = r"""<!doctype html>
   .bulle .qui { display:none; } @keyframes entre { from { opacity:0; transform:translateY(6px); } }
   .aide { color:var(--muted); font-size:15px; text-align:center; padding:26px 20px; } #journal:not(:empty) + .aide { display:none; }
   .idees { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin-top:14px; } .idees button { background:var(--panel2); border:0; border-radius:99px; padding:11px 15px; font-size:15px; color:var(--text); }
-  .saisie { position:fixed; left:0; right:0; bottom:calc(var(--nav) + env(safe-area-inset-bottom)); padding:8px 16px; background:linear-gradient(transparent, var(--bg) 30%); z-index:20; }
+  .saisie { position:absolute; left:0; right:0; bottom:calc(var(--nav) + env(safe-area-inset-bottom)); padding:8px 16px; background:linear-gradient(transparent, var(--bg) 30%); z-index:20; }
   .saisie .sSaisie { max-width:528px; margin:0 auto; } #vDiscussion { padding-bottom:calc(var(--nav) + env(safe-area-inset-bottom) + 160px); }
 
   /* Listes, PC, réglages */
@@ -3771,7 +3778,7 @@ PAGE_AUTO = r"""<!doctype html>
   .jauge { height:10px; border-radius:9px; background:var(--panel2); overflow:hidden; margin:4px 0 14px; } .jauge i { display:block; height:100%; width:0; background:var(--vert); }
 
   /* Barre du bas : le réacteur au centre, c'est le micro */
-  nav { position:fixed; left:0; right:0; bottom:0; z-index:45; background:#0a131d; border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom); }
+  nav { position:absolute; left:0; right:0; bottom:0; z-index:45; background:#0a131d; border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom); }
   nav > div { max-width:560px; margin:0 auto; height:var(--nav); display:grid; grid-template-columns:1fr 1fr 88px 1fr 1fr; align-items:center; }
   nav .onglet { background:none; border:0; color:var(--muted); font-size:12px; display:flex; flex-direction:column; align-items:center; gap:4px; min-height:60px; justify-content:center; } nav .onglet[aria-current="page"] { color:var(--cyan); }
   #placeNav { display:flex; justify-content:center; }
@@ -3780,21 +3787,22 @@ PAGE_AUTO = r"""<!doctype html>
   body.pense #reacteur svg { opacity:0; }
 
   /* Ce que Jarvis fait en ce moment */
-  #barre { position:fixed; left:12px; right:12px; bottom:calc(var(--nav) + env(safe-area-inset-bottom) + 24px); z-index:44; max-width:536px; margin:0 auto; background:#13283a; border-radius:20px; padding:13px 14px 13px 17px;
+  #barre { position:absolute; left:12px; right:12px; bottom:calc(var(--nav) + env(safe-area-inset-bottom) + 24px); z-index:44; max-width:536px; margin:0 auto; background:#13283a; border-radius:20px; padding:13px 14px 13px 17px;
            display:flex; gap:12px; align-items:center; box-shadow:0 10px 34px #000a; animation:entre .2s ease-out; }
   #barre > div { flex:1; min-width:0; } #statut { font-weight:600; color:var(--cyan); min-height:1.4em; } body.pense #statut { color:var(--amber); } body.erreur #statut { color:var(--red); }
   #transcription { font-size:15px; color:var(--text); max-height:6.6em; overflow-y:auto; } #transcription:empty { display:none; }
   #stop { width:46px; height:46px; border-radius:50%; border:0; background:#24415a; display:grid; place-items:center; flex:none; } body.discussion #transcription { display:none; }
-  #toast { position:fixed; left:50%; top:calc(env(safe-area-inset-top) + 14px); transform:translate(-50%,-90px); background:#1d3a50; color:#fff; border-radius:99px; padding:11px 20px; z-index:80; transition:transform .25s; font-size:15px; max-width:90vw; text-align:center; visibility:hidden; } #toast.la { transform:translate(-50%,0); visibility:visible; }
+  #toast { position:absolute; left:50%; top:calc(env(safe-area-inset-top) + 14px); transform:translate(-50%,-90px); background:#1d3a50; color:#fff; border-radius:99px; padding:11px 20px; z-index:80; transition:transform .25s; font-size:15px; max-width:90vw; text-align:center; visibility:hidden; } #toast.la { transform:translate(-50%,0); visibility:visible; }
 
   /* Mode conduite */
-  #conduite { position:fixed; inset:0; z-index:60; background:#000; display:flex; flex-direction:column; padding:calc(env(safe-area-inset-top) + 10px) max(18px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 16px) max(18px, env(safe-area-inset-left)); }
+  #conduite { position:absolute; inset:0; z-index:60; background:#000; display:flex; flex-direction:column; padding:calc(env(safe-area-inset-top) + 10px) max(18px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 16px) max(18px, env(safe-area-inset-left)); }
   .cHaut { display:flex; justify-content:space-between; align-items:center; } .cHaut b { font-size:46px; font-weight:600; letter-spacing:-.03em; line-height:1; } .cHaut span { font-size:26px; color:var(--muted); } .cHaut button { background:#1b2733; border:0; border-radius:16px; padding:0 20px; min-height:56px; font-size:18px; }
   #placeConduite { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; container-type:size; } #placeConduite #reacteur { width:min(96cqw,96cqh,380px); height:min(96cqw,96cqh,380px); margin:0; box-shadow:none; background:none; } #placeConduite #reacteur svg { width:22%; height:22%; }
   #cTexte { text-align:center; font-size:27px; font-weight:600; min-height:2.6em; line-height:1.3; display:flex; align-items:center; justify-content:center; padding:4px 0 10px; }
   .cBoutons { display:grid; grid-template-columns:1fr 1fr; gap:12px; } .cBoutons button { min-height:78px; border-radius:20px; border:0; background:#1b2733; font-size:21px; font-weight:600; } .cBoutons .rouge { background:#5a2020; }
   @media (orientation:landscape) and (max-height:520px) { #conduite { display:grid; grid-template-columns:1fr 1fr; grid-template-rows:auto 1fr auto; column-gap:22px; } #conduite[hidden] { display:none; } .cHaut { grid-column:1/-1; } #placeConduite { grid-row:2/4; } #cTexte { font-size:21px; } .cBoutons button { min-height:60px; font-size:18px; } }
 </style></head><body class="repos">
+<div id="appli"><div id="defile">
 <main id="vAccueil" class="vue">
   <div class="entete"><div><h1 id="salut">Bonjour</h1><div class="sous" id="date"></div></div>
     <div class="etatPc"><span class="point" id="point"></span><span id="liaison">Connexion…</span></div></div>
@@ -3811,7 +3819,6 @@ PAGE_AUTO = r"""<!doctype html>
   <div id="journal" aria-live="polite"></div>
   <div class="aide">Touchez le réacteur pour parler, ou écrivez ici.
     <div class="idees"><button>Quel est le prix de l'or ?</button><button>Quels sont mes rappels ?</button><button>Montre-moi des photos de Québec</button></div></div>
-  <div class="saisie"><form class="sSaisie" id="ecrireForm"><input id="ecrireTexte" placeholder="Écrire à Jarvis" autocomplete="off" enterkeyhint="send"><button class="dyn">Envoyer</button></form></div>
 </main>
 
 <main id="vListes" class="vue" hidden>
@@ -3853,6 +3860,9 @@ PAGE_AUTO = r"""<!doctype html>
     <button class="rang" id="effacer"><span>Effacer la discussion<small>Sur ce téléphone seulement</small></span></button>
   </div>
 </main>
+</div>
+
+<div class="saisie"><form class="sSaisie" id="ecrireForm"><input id="ecrireTexte" placeholder="Écrire à Jarvis" autocomplete="off" enterkeyhint="send"><button class="dyn">Envoyer</button></form></div>
 
 <div id="barre" hidden><div><div id="statut" role="status"></div><div id="transcription"></div></div><button id="stop" aria-label="Arrêter Jarvis"><i data-i="stop"></i></button></div>
 
@@ -3872,6 +3882,7 @@ PAGE_AUTO = r"""<!doctype html>
     <button data-dire="Quels sont mes rappels ?">Rappels</button><button class="rouge" id="cStop">Silence</button></div>
 </section>
 <div id="toast" role="status"></div>
+</div>
 <script>
 const ICONES = { accueil:'M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z', bulle:'M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z',
   photo:'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM3 16l5-5 5 5 3-3 5 5M16 9h.01', regler:'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
@@ -3962,7 +3973,7 @@ function changeEtat(v) { etat = v; majClasses(); $('statut').textContent = libel
   $('reacteur').setAttribute('aria-label', v === 'ecoute' || v === 'suivi' ? 'Envoyer ma question' : v === 'parle' ? 'Couper Jarvis' : 'Parler à Jarvis');
   if ((v === 'repos' || v === 'erreur') && !sujetOuvert) finCarte(); }
 let fil = []; try { fil = JSON.parse(garde('jarvis-fil') || '[]'); } catch (e) {}
-function enBas() { if (vue === 'discussion' && !sujetOuvert) window.scrollTo(0, 1e6); }
+function enBas() { if (vue === 'discussion' && !sujetOuvert) $('defile').scrollTop = 1e6; }
 function bulle(texte, qui, ancien) {
   const p = document.createElement('div'); p.className = 'bulle ' + qui;
   const q = document.createElement('span'); q.className = 'qui'; q.textContent = qui === 'moi' ? 'Vous' : 'Jarvis';
@@ -3979,13 +3990,35 @@ function majConv() { $('conv').setAttribute('aria-pressed', conversation); }
 function liaison(ok, ms) { $('point').className = 'point ' + (ok ? 'ok' : 'ko'); $('liaison').textContent = ok ? 'PC connecté' : 'PC injoignable';
   if (ms != null) $('ping').textContent = ms + ' ms'; }
 
+/* ---------- Hauteur de l'écran ---------- */
+const champ = () => { const e = document.activeElement; return e && e.tagName === 'INPUT'; };
+function cadrer() {
+  const seule = navigator.standalone || matchMedia('(display-mode: standalone)').matches, vv = window.visualViewport;
+  const debout = innerWidth === Math.min(screen.width, screen.height), couche = innerWidth === Math.max(screen.width, screen.height);
+  // Appli de l'écran d'accueil : la vraie taille de l'écran, car celle de la page peut rester fausse après le clavier.
+  let h = seule && debout ? Math.max(screen.width, screen.height) : seule && couche ? Math.min(screen.width, screen.height) : 0;
+  const clavier = !!(champ() && vv && vv.height < (h || innerHeight0) - 150);
+  if (clavier) h = Math.round(vv.height);
+  document.documentElement.style.setProperty('--h', h ? h + 'px' : '100dvh');
+  $('appli').classList.toggle('clavier', clavier);
+  if (scrollY || (vv && vv.offsetTop)) scrollTo(0, 0);
+  if (clavier) enBas();
+}
+let innerHeight0 = innerHeight;
+addEventListener('resize', () => { if (!champ()) innerHeight0 = innerHeight; cadrer(); });
+addEventListener('orientationchange', () => setTimeout(cadrer, 300));
+if (window.visualViewport) { visualViewport.addEventListener('resize', cadrer); }
+document.addEventListener('focusin', () => setTimeout(cadrer, 350));
+document.addEventListener('focusout', () => [50, 400].forEach(t => setTimeout(() => { if (!champ()) { scrollTo(0, 0); cadrer(); } }, t)));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(cadrer, 100); });
+
 /* ---------- Menu ---------- */
 // La page d'un sujet doit s'ouvrir depuis n'importe quel onglet, pas seulement l'accueil.
-['balayage', 'sujet', 'visionneuse'].forEach(i => document.body.appendChild($(i)));
+['balayage', 'sujet', 'visionneuse'].forEach(i => $('appli').appendChild($(i)));
 const vues = { accueil:'vAccueil', discussion:'vDiscussion', listes:'vListes', pc:'vPc', reglages:'vReglages' };
 function montrer(v) {
   if (v === 'photos') { if (!sujetOuvert || sujetOuvert !== 'photos') { ouvrirSujet({ id: '', titre: 'Photos' }); sujetOuvert = 'photos'; } }
-  else { if (sujetOuvert) fermerSujet(false); vue = v; for (const k in vues) $(vues[k]).hidden = k !== v; window.scrollTo(0, 0); enBas(); }
+  else { if (sujetOuvert) fermerSujet(false); vue = v; for (const k in vues) $(vues[k]).hidden = k !== v; $('defile').scrollTop = 0; enBas(); }
   majOnglets(); majClasses(); if (v !== 'reglages') finTest();
 }
 function majOnglets() { const actif = sujetOuvert === 'photos' ? 'photos' : ['listes', 'pc'].includes(vue) || sujetOuvert ? 'accueil' : vue;
@@ -4216,7 +4249,7 @@ function conduire(oui) { enConduite = oui; $('conduite').hidden = !oui; $(oui ? 
   if (oui) { if (sujetOuvert) fermerSujet(false); garderEcranAllume(); $('cTexte').textContent = libelles[etat] || 'Touchez le cercle et parlez'; } else if (verrou) { verrou.release().catch(() => {}); verrou = null; } }
 $('bConduite').onclick = () => conduire(true); $('cQuitter').onclick = () => conduire(false);
 document.querySelectorAll('[data-dire]').forEach(b => b.onclick = () => { if (etat !== 'pense') demander(b.dataset.dire); });
-majConv(); majRegles(); majOnglets();
+majConv(); majRegles(); majOnglets(); cadrer(); taille();
 </script></body></html>
 """
 
