@@ -68,6 +68,9 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Thierry — Québec", "fr-CA-ThierryNeural", "+0%", "+0Hz", False),
     ("Gérard — Belgique", "fr-BE-GerardNeural", "+0%", "+0Hz", False),
 ]
+VERSION = "2026.12.26.2"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Bouton « Mettre à jour » et démarrage automatique avec Windows (Jarvis et les gestes)."
+MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
 WEB_HOST = os.environ.get("JARVIS_HOST", "127.0.0.1")
@@ -3006,6 +3009,9 @@ async def reponse_directe(question: str) -> str | None:
     return texte or None
 
 
+Q_MAJ = re.compile(_QD + r"(?:mets[- ]toi à jour|mets[- ]toi a jour|fais (?:la|ta|une) mise à jour|installe la mise à jour)" + _QF, re.I)
+
+
 async def intention(question: str) -> str | None:
     """Les commandes directes (stop, courriels, PC, trajets, rappels, mémoire, listes). None sinon → l'IA répond."""
     if MOTS_STOP.match(question):
@@ -3031,6 +3037,9 @@ async def intention(question: str) -> str | None:
         return await creer_brouillon(m, ecrire=True)
     if (m := REPONDRE_SEUL.match(question)) and not re.search(r"\b(question|moi|ça|ca|cela|ceci)\b", m.group("qui") or "", re.I):
         return await demander_reponse((m.group("qui") or "").strip() or None)
+    if Q_MAJ.match(question):
+        d = await faire_maj(delai=12)
+        return "La mise à jour est installée. Je redémarre et je reviens dans une minute." if d["ok"] else d["erreur"]
     if (r := await reponse_directe(question)) is not None:
         return r
     if (r := await gerer_routine(question)) is not None:
@@ -3842,6 +3851,7 @@ PAGE_AUTO = r"""<!doctype html>
   nav { position:absolute; left:0; right:0; bottom:0; z-index:45; background:#0a131d; border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom); }
   nav > div { max-width:560px; margin:0 auto; height:var(--nav); display:grid; grid-template-columns:1fr 1fr 88px 1fr 1fr; align-items:center; }
   nav .onglet { background:none; border:0; color:var(--muted); font-size:12px; display:flex; flex-direction:column; align-items:center; gap:4px; min-height:60px; justify-content:center; } nav .onglet[aria-current="page"] { color:var(--cyan); }
+  nav .onglet { position:relative; } nav .onglet.neuf::after { content:""; position:absolute; top:8px; right:calc(50% - 17px); width:10px; height:10px; border-radius:50%; background:var(--amber); } #majAction { color:var(--cyan); }
   #placeNav { display:flex; justify-content:center; }
   #reacteur { width:84px; height:84px; border:0; padding:0; border-radius:50%; position:relative; margin-top:-26px; background:#081320; box-shadow:0 0 0 5px #0a131d, 0 0 26px #2fbdf044; transition:transform .15s; }
   #reacteur:active { transform:scale(.94); } #reacteur canvas { width:100%; height:100%; display:block; } #reacteur svg { position:absolute; inset:0; margin:auto; width:30px; height:30px; color:#04202c; stroke-width:2.2; }
@@ -3914,6 +3924,8 @@ PAGE_AUTO = r"""<!doctype html>
   <div class="sous" style="margin:14px 0 6px">Attente quand vous arrêtez de parler</div>
   <div class="segments" data-regle="pause"><button data-v="500">Courte</button><button data-v="750">Normale</button><button data-v="1300">Longue</button></div>
   <div class="bloc"><button class="rang" id="testMicro"><span>Tester le micro<small id="testTexte">Parlez : la barre doit bouger</small></span><b id="testEtat">Démarrer</b></button><div class="jauge"><i id="testNiveau"></i></div></div>
+  <h2>Mise à jour</h2>
+  <div class="bloc"><button class="rang" id="bMaj"><span id="majTitre">Jarvis<small id="majTexte">Vérification…</small></span><b id="majAction"></b></button></div>
   <h2>Connexion</h2>
   <div class="bloc">
     <div class="rang"><span>Délai jusqu'au PC</span><b class="chiffres" id="ping">–</b></div>
@@ -4298,6 +4310,22 @@ $('cListes').onclick = () => montrer('listes');
 /* ---------- Réglages ---------- */
 function majRegles() { document.querySelectorAll('[data-regle]').forEach(s => s.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', regles[s.dataset.regle] === b.dataset.v))); }
 document.querySelectorAll('[data-regle]').forEach(s => s.onclick = e => { const b = e.target.closest('[data-v]'); if (b) { regles[s.dataset.regle] = b.dataset.v; garde('jarvis-' + s.dataset.regle, b.dataset.v); majRegles(); } });
+/* ---------- Mise à jour ---------- */
+let majVersion = '', majDispo = false, majEnCours = false;
+function majAffiche(texte, action) { $('majTexte').textContent = texte; $('majAction').textContent = action; document.querySelector('nav [data-vue=reglages]').classList.toggle('neuf', majDispo); }
+async function chercherMaj() { if (majEnCours) return; $('majAction').textContent = '';
+  try { const d = await (await fetch('/maj', { headers: entetes(), credentials: 'same-origin' })).json(); majVersion = d.version; majDispo = !!d.dispo;
+    majAffiche(d.erreur ? 'Impossible de vérifier pour l\'instant' : majDispo ? (d.nouveautes || 'Nouvelle version disponible') : 'À jour · version ' + d.version, majDispo ? 'Mettre à jour' : 'Vérifier');
+  } catch (e) { majAffiche('Le PC ne répond pas', 'Vérifier'); } }
+$('bMaj').onclick = async () => { if (majEnCours) return; if (!majDispo) { majAffiche('Vérification…', ''); return chercherMaj(); }
+  majEnCours = true; majAffiche('Installation… ne fermez pas le PC', '');
+  try { const d = await (await fetch('/maj', { method: 'POST', headers: entetes(), credentials: 'same-origin' })).json(); if (!d.ok) throw new Error(d.erreur); }
+  catch (e) { majEnCours = false; toast('La mise à jour n\'a pas marché'); majAffiche(e.message, 'Réessayer'); return; }
+  majAffiche('Jarvis redémarre…', '');
+  for (let i = 0; i < 40; i++) { await new Promise(ok => setTimeout(ok, 3000));
+    try { const d = await (await fetch('/maj?local=1', { headers: entetes(), credentials: 'same-origin', cache: 'no-store' })).json(); if (d.version && d.version !== majVersion) { toast('Jarvis est à jour'); setTimeout(() => location.reload(), 1200); return; } } catch (e) {} }
+  majEnCours = false; majAffiche('Jarvis n\'est pas revenu. Regardez votre PC.', 'Vérifier'); };
+setTimeout(chercherMaj, 4000); setInterval(() => { if (!document.hidden) chercherMaj(); }, 3600 * 1000);
 let essai = null;
 function finTest() { if (!essai) return; clearInterval(essai); essai = null; $('testEtat').textContent = 'Démarrer'; $('testNiveau').style.width = 0; }
 $('testMicro').onclick = async () => { if (essai) { finTest(); return; } if (etat !== 'repos') return;
@@ -4988,7 +5016,7 @@ def build_web_app():
     from aiohttp import web
 
     allowed_hosts = {f"localhost:{WEB_PORT}", f"127.0.0.1:{WEB_PORT}", f"[::1]:{WEB_PORT}"}
-    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc"}
+    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj"}
 
     @web.middleware
     async def securite(request, handler):
@@ -5193,6 +5221,19 @@ def build_web_app():
         t.add_done_callback(_bg_tasks.discard)
         return web.json_response({"ok": True})
 
+    async def maj(request):
+        """GET : version et mise à jour disponible (« ?local=1 » : version seulement). POST : l'installer."""
+        if request.method == "POST":
+            return web.json_response(await faire_maj())
+        if request.query.get("local"):
+            return web.json_response({"version": VERSION, "en_cours": _maj["en_cours"]})
+        try:
+            d = await asyncio.to_thread(chercher_maj)
+            d.pop("code")
+            return web.json_response(d)
+        except Exception as exc:  # noqa: BLE001
+            return web.json_response({"version": VERSION, "erreur": str(exc)[:200]})
+
     async def cours_or(request):
         try:
             return web.json_response(await _avec_cache("or", 45, prix_or))
@@ -5271,7 +5312,7 @@ def build_web_app():
     app.add_routes([web.get("/", index), web.get("/auto", page_auto), web.post("/parler", parler), web.post("/ecrire", ecrire),
                     web.post("/recap", recap), web.get("/infos", infos), web.get("/photos", photos), web.get("/routine", routine_texte_tel),
                     web.post("/parler-flux", parler_flux), web.post("/ecrire-flux", ecrire_flux), web.post("/stop", stop), web.post("/reveil", reveil),
-                    web.get("/or", cours_or), web.post("/liste", liste), web.post("/pc", pc), web.get("/ws", ws_handler)])
+                    web.get("/or", cours_or), web.post("/liste", liste), web.post("/pc", pc), web.get("/maj", maj), web.post("/maj", maj), web.get("/ws", ws_handler)])
     return app
 
 
@@ -5285,6 +5326,181 @@ async def start_web() -> None:
         print(f"🎤 Page Jarvis : http://localhost:{WEB_PORT}  (ouvre-la dans ton navigateur)", flush=True)
     except OSError as exc:
         print(f"Page Jarvis indisponible (port {WEB_PORT} occupé ?) : {exc}", flush=True)
+
+
+# ---------------------------------------------------------------------------
+# Mise à jour en un bouton (depuis le GitHub du projet) et démarrage avec Windows
+# ---------------------------------------------------------------------------
+
+MAJ_ESSAI = HOME / "maj.json"
+GESTES = Path("/mnt/c/Users/Public/JarvisGestes")
+_maj: dict = {"en_cours": False}
+
+
+def _version_de(code: str) -> tuple:
+    m = re.search(r'^VERSION = "([\d.]+)"', code, re.M)
+    return tuple(int(x) for x in m.group(1).split(".") if x) if m else ()
+
+
+def _telecharger(nom: str) -> str:
+    r = httpx.get(MAJ_URL + nom, params={"t": int(time.time())}, timeout=30, headers={"Cache-Control": "no-cache"})
+    r.raise_for_status()
+    return r.text
+
+
+def chercher_maj() -> dict:
+    """Compare avec la version sur GitHub. Jamais de retour en arrière : seulement si elle est plus récente."""
+    code = _telecharger("jarvis_voix.py")
+    dispo = _version_de(code) > _version_de(f'VERSION = "{VERSION}"')
+    m = re.search(r'^NOUVEAUTES = "(.*)"', code, re.M)
+    return {"version": VERSION, "dispo": dispo, "nouveautes": m.group(1) if dispo and m else "", "code": code}
+
+
+def installer_maj(code: str) -> None:
+    """Essaie la nouvelle version à part, garde l'ancienne, puis remplace. Lève une erreur si elle ne marche pas."""
+    ici = Path(__file__).resolve()
+    neuf = ici.with_name("jarvis_voix_nouveau.py")
+    neuf.write_text(code, encoding="utf-8")
+    r = subprocess.run([sys.executable, str(neuf), "verifier"], capture_output=True, text=True, timeout=120,
+                       stdin=subprocess.DEVNULL)
+    if r.returncode != 0 or "JARVIS_OK" not in r.stdout:
+        neuf.unlink(missing_ok=True)
+        raise RuntimeError("la nouvelle version ne démarre pas, j'ai gardé l'actuelle")
+    shutil.copy2(ici, ici.with_name("jarvis_voix_ancien.py"))
+    _save(MAJ_ESSAI, {"essais": 0})
+    os.replace(neuf, ici)
+    try:
+        maj_gestes()
+    except Exception as exc:  # noqa: BLE001
+        print(f"Gestes : pas mis à jour ({exc})", flush=True)
+
+
+def maj_gestes() -> bool:
+    """Met à jour le programme des gestes (il se relance tout seul quand son fichier change)."""
+    if not (GESTES / "pret.txt").exists():
+        return False
+    code, cible = _telecharger("windows/jarvis_gestes.py"), GESTES / "jarvis_gestes.py"
+    compile(code, "jarvis_gestes.py", "exec")
+    if cible.exists() and _version_de(code) <= _version_de(cible.read_text(encoding="utf-8")):
+        return False
+    tmp = GESTES / "nouveau.tmp"
+    tmp.write_text(code, encoding="utf-8")
+    os.replace(tmp, cible)
+    return True
+
+
+def surveiller_demarrage() -> None:
+    """Si une mise à jour plante deux fois au démarrage, on remet l'ancienne version."""
+    essai = _load(MAJ_ESSAI, None)
+    if essai is None:
+        return
+    ici = Path(__file__).resolve()
+    ancien = ici.with_name("jarvis_voix_ancien.py")
+    if essai.get("essais", 0) >= 2 and ancien.exists():
+        print("La mise à jour plante : je remets l'ancienne version.", flush=True)
+        MAJ_ESSAI.unlink(missing_ok=True)
+        shutil.copy2(ancien, ici)
+        redemarrer()
+    _save(MAJ_ESSAI, {"essais": essai.get("essais", 0) + 1})
+
+
+def redemarrer() -> None:
+    sys.stdout.flush()
+    os.execv(sys.executable, [sys.executable, *sys.argv])
+
+
+async def faire_maj(delai: float = 1.5) -> dict:
+    """Cherche, installe et redémarre après « delai » secondes (le temps d'envoyer la réponse)."""
+    if _maj["en_cours"]:
+        return {"ok": True, "version": VERSION}
+    _maj["en_cours"] = True
+    try:
+        d = await asyncio.to_thread(chercher_maj)
+        if not d["dispo"]:
+            _maj["en_cours"] = False
+            return {"ok": False, "version": VERSION, "erreur": "Jarvis est déjà à jour."}
+        await asyncio.to_thread(installer_maj, d["code"])
+    except Exception as exc:  # noqa: BLE001
+        _maj["en_cours"] = False
+        return {"ok": False, "version": VERSION, "erreur": f"Mise à jour impossible : {exc}"[:300]}
+    print("⬆️ Mise à jour installée, je redémarre.", flush=True)
+    asyncio.get_running_loop().call_later(delai, redemarrer)
+    return {"ok": True, "version": VERSION, "nouveautes": d["nouveautes"]}
+
+
+LANCEUR = r"""#!/usr/bin/env bash
+exec 9>/tmp/jarvis-voix.lock
+flock -n 9 || exit 0          # déjà lancé
+export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"
+LOG="$HOME/.openjarvis/jarvis-voix.log"
+while true; do
+  echo "=== Démarrage $(date) ===" >> "$LOG"
+  "$HOME/.jarvis-voix/bin/python" "$HOME/jarvis_voix.py" >> "$LOG" 2>&1 9>&-
+  echo "=== Arrêt $(date), relance dans 15 s ===" >> "$LOG"
+  sleep 15
+done
+"""
+VBS_JARVIS = r'''Set s = CreateObject("WScript.Shell")
+s.Run "wsl.exe -d DISTRO -- bash -lc ""~/jarvis-demarrage.sh""", 0, False
+On Error Resume Next
+For i = 1 To 90
+  WScript.Sleep 2000
+  Set h = CreateObject("MSXML2.ServerXMLHTTP.6.0")
+  h.open "GET", "http://localhost:PORT/", False
+  h.send
+  If Err.Number = 0 Then
+    If h.status = 200 Then Exit For
+  End If
+  Err.Clear
+Next
+s.Run "msedge --app=http://localhost:PORT", 1, False
+'''
+VBS_GESTES = r'''Set s = CreateObject("WScript.Shell")
+d = s.ExpandEnvironmentStrings("%PUBLIC%") & "\JarvisGestes"
+If CreateObject("Scripting.FileSystemObject").FileExists(d & "\pret.txt") Then
+  s.CurrentDirectory = d
+  s.Run """" & d & "\env\Scripts\pythonw.exe"" jarvis_gestes.py", 1, False
+End If
+'''
+
+
+def demarrage_windows(retirer: bool = False) -> None:
+    """Jarvis et les gestes démarrent à l'ouverture de la session Windows. « demarrage retirer » pour l'enlever."""
+    distro = os.environ.get("WSL_DISTRO_NAME", "")
+    if not shutil.which("powershell.exe") or not re.fullmatch(r"[\w.-]+", distro):
+        raise SystemExit("À lancer dans Ubuntu, sur ton PC Windows.")
+    # Windows trouve et écrit lui-même ses fichiers : pas de souci d'accents dans le nom d'utilisateur.
+    debut = "$ErrorActionPreference='Stop'\n$d=[Environment]::GetFolderPath('Startup')\n"
+    if retirer:
+        _ps_ok(debut + "foreach($n in 'Jarvis.vbs','Jarvis_Gestes.vbs'){ $f=Join-Path $d $n; if(Test-Path $f){ Remove-Item $f } }")
+        print("Démarrage automatique retiré. Jarvis reste ouvert jusqu'au prochain redémarrage du PC.")
+        return
+    lanceur = Path.home() / "jarvis-demarrage.sh"
+    lanceur.write_text(LANCEUR, encoding="utf-8")
+    lanceur.chmod(0o755)
+    fichiers = {"Jarvis.vbs": VBS_JARVIS.replace("DISTRO", distro).replace("PORT", str(WEB_PORT)), "Jarvis_Gestes.vbs": VBS_GESTES}
+    _ps_ok(debut + "New-Item -ItemType Directory -Force $d | Out-Null\n" + "".join(
+        f"[IO.File]::WriteAllText((Join-Path $d '{n}'), {_ps_str(v.replace(chr(10), chr(13) + chr(10)))}, [Text.Encoding]::ASCII)\n"
+        for n, v in fichiers.items()))
+    print("✅ Jarvis démarrera tout seul avec Windows.")
+    if (GESTES / "pret.txt").exists():
+        try:
+            maj_gestes()
+        except Exception as exc:  # noqa: BLE001
+            print(f"   (Gestes pas mis à jour : {exc})")
+        print("✅ Les gestes aussi (la webcam s'allumera au démarrage).")
+    else:
+        print("⚠️ Les gestes ne sont pas encore installés : lance Jarvis_Gestes.bat une fois, ils suivront ensuite.")
+    # Arrêter le Jarvis actuel (pas ce programme-ci), puis lancer les deux comme au démarrage du PC.
+    for pid in subprocess.run(["pgrep", "-f", r"python\S* \S*jarvis_voix\.py$"], capture_output=True, text=True).stdout.split():
+        if int(pid) not in (os.getpid(), os.getppid()):
+            try:
+                os.kill(int(pid), 15)
+            except ProcessLookupError:
+                pass
+    time.sleep(2)
+    _ps_ok(debut + "foreach($n in 'Jarvis.vbs','Jarvis_Gestes.vbs'){ Start-Process wscript.exe ('\"' + (Join-Path $d $n) + '\"') }")
+    print("Jarvis redémarre : sa fenêtre s'ouvre dans environ une minute.")
 
 
 def ensure_ollama() -> subprocess.Popen | None:
@@ -5311,6 +5527,7 @@ def ensure_ollama() -> subprocess.Popen | None:
 
 
 def main() -> None:
+    surveiller_demarrage()
     from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters
 
     if not TOKEN:
@@ -5339,7 +5556,12 @@ def main() -> None:
         except Exception as exc:  # noqa: BLE001
             print(f"Préchauffage : {exc}", flush=True)
 
+    async def demarrage_reussi():
+        await asyncio.sleep(60)
+        MAJ_ESSAI.unlink(missing_ok=True)
+
     async def post_init(app) -> None:
+        tasks.append(asyncio.create_task(demarrage_reussi()))
         tasks.append(asyncio.create_task(watcher(app)))
         await start_web()
         tasks.append(asyncio.create_task(anti_veille()))
@@ -5402,6 +5624,11 @@ if __name__ == "__main__":
         choisir_modele()
     elif len(sys.argv) > 1 and sys.argv[1] in ("accelerer", "accélérer"):
         accelerer()
+    elif len(sys.argv) > 1 and sys.argv[1] == "verifier":
+        build_web_app()
+        print("JARVIS_OK", VERSION)
+    elif len(sys.argv) > 1 and sys.argv[1] in ("demarrage", "démarrage"):
+        demarrage_windows("retirer" in sys.argv[2:])
     elif len(sys.argv) > 1 and sys.argv[1] == "google":
         connecter_google()
     elif len(sys.argv) > 1 and sys.argv[1] in ("memoire", "mémoire", "memoire-wsl"):
