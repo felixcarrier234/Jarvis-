@@ -20,6 +20,9 @@ Tout se passe sur l'ordinateur : aucune image ni aucun son n'est enregistre ou e
   Pincer des deux mains, ecarter / rapprocher -> zoom
   Deux poings 1 s             -> fermer Jarvis (sans bruit)
   Deux mains ouvertes 1 s     -> tout rouvrir (sans bruit)
+  VISAGE (reste sur ce PC, jamais envoye)
+  F dans la petite fenetre    -> apprendre ton visage ; E -> l'effacer
+  Ensuite : Jarvis se rouvre quand tu reviens devant l'ecran, et seul ton visage peut le rouvrir
   (sans micro : main ouverte -> poing, vite, deux fois de suite)
 La vraie souris reste toujours prioritaire. Touche Q ou X de la fenetre : quitter.
 """
@@ -30,7 +33,7 @@ import sys
 import threading
 import time
 
-VERSION = "2026.12.27.4"
+VERSION = "2026.12.27.5"
 
 MARGE = 0.22          # bord de l'image qu'on n'a pas besoin d'atteindre pour aller au bord de l'ecran
 PINCE_ON, PINCE_OFF = 0.30, 0.43   # distance pouce-doigt / taille de la main
@@ -46,6 +49,8 @@ PAS_VOLUME = 7        # degres de rotation pour un cran de volume
 PAS_ZOOM = 1.10       # ecart des mains (x 1,10) pour un cran de zoom
 GARDER = 0.12         # secondes : une main qui disparait un instant n'est pas perdue
 STABLE = 0.006        # bouger moins que ca (part de l'image) = tremblement, a lisser
+TOI = 0.45            # ressemblance (0 a 1) a partir de laquelle c'est bien ton visage
+ABSENT = 30           # secondes sans visage avant que « tu reviens » rouvre Jarvis
 PAGE_JARVIS = "http://localhost:8765"
 ATTRAPE_VITE, ATTRAPE_DEUX = 0.45, 1.6   # duree max d'une fermeture ; delai max entre les deux
 
@@ -81,7 +86,7 @@ class Suivi:
         self.t = 0.0
         self.liste = []       # une entree par main : points p, derniere fois vue t
 
-    def __call__(self, mains, t, ratio=4 / 3):
+    def __call__(self, mains, t, ratio=4 / 3, visages=()):
         ecart = lambda a, b: ecart_mains(a, b, ratio)
         centre = lambda p: (sum(q[0] for q in p) / len(p), sum(q[1] for q in p) / len(p))
         taille = lambda p: taille_main(p, ratio)
@@ -89,6 +94,7 @@ class Suivi:
         for p in mains:
             if all(ecart(p, q) > 0.45 * min(taille(p), taille(q)) for q in uniques):
                 uniques.append(p)
+        uniques = [p for p in uniques if not self._visage(p, t, ratio, visages)]
         libres, neuves = [m for m in self.liste if t - m["t"] <= GARDER], []
         paires = sorted(((ecart(p, m["p"]), i, j) for i, p in enumerate(uniques) for j, m in enumerate(libres)))
         pris, vus = {}, set()
@@ -106,10 +112,19 @@ class Suivi:
                     k = min(1.0, max(0.2, max(bouge, math.hypot((a - a0) * ratio, b - b0)) / STABLE))
                     lisse.append((a0 + (a - a0) * k, b0 + (b - b0) * k))
                 p = lisse
-            neuves.append({"p": p, "t": t})
+            neuves.append({"p": p, "t": t, "dedans": libres[pris[i]].get("dedans") if i in pris else None})
         gardees = [m for j, m in enumerate(libres) if j not in vus]       # perdue depuis un instant : on la garde
         self.liste, self.t = (neuves + gardees)[:2], t
         return [m["p"] for m in self.liste]
+
+    def _visage(self, p, t, ratio, visages):
+        """Vrai si cette « main » est en fait un visage : elle apparait dedans, ou elle y reste sans jamais en sortir."""
+        dedans = any(sum(x <= a <= x + l and y <= b <= y + h for a, b in p) >= 16 for x, y, l, h in visages)
+        proche = min(self.liste, key=lambda m: ecart_mains(p, m["p"], ratio), default=None)
+        if proche is None or ecart_mains(p, proche["p"], ratio) > taille_main(p, ratio):
+            return dedans
+        proche["dedans"] = (proche.get("dedans") or t) if dedans else None
+        return dedans and proche["dedans"] is not None and t - proche["dedans"] > 1.5
 
     def vues(self):
         return [m["p"] for m in self.liste if m["t"] == self.t]
@@ -210,6 +225,150 @@ class Detecteur:
         self.fermer_b()
 
 
+class Visages:
+    """Trouve les visages (pour ne pas les prendre pour des mains) et reconnait le tien. Travaille a part : la webcam ne ralentit pas.
+    Tout reste dans ce dossier (visage.npy) ; aucune photo n'est gardee."""
+
+    SOURCE = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
+    MODELES = (("face_detection_yunet/face_detection_yunet_2023mar.onnx", "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"),
+               ("face_recognition_sface/face_recognition_sface_2021dec.onnx", "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"))
+
+    def __init__(self, dossier):
+        self.dossier, self.pret, self.fini = dossier, False, False
+        self.boites, self.t_boites, self.t_present, self.toi, self.ressemble = [], -9.0, None, [], 0.0
+        self.connu, self.lecon, self.message, self.t_message = None, None, "", -9.0
+        self.image, self.t_image, self.retour = None, 0.0, False
+        self.reveil = threading.Event()
+        threading.Thread(target=self._travail, daemon=True).start()
+
+    # --- utilise par la boucle
+    def voir(self, image, t):
+        """Donne une image (BGR) a regarder, si le travail precedent est fini."""
+        if self.pret and self.image is None and t - self.t_image > 0.15:
+            self.image, self.t_image = image.copy(), t
+            self.reveil.set()
+
+    def cadres(self, t):
+        return self.boites if t - self.t_boites < 0.7 else []
+
+    def est_toi(self, t):
+        """Ton visage reconnu au moins 3 fois dans les 4 dernieres secondes."""
+        return len([q for q in self.toi if q > t - 4]) >= 3
+
+    def permis(self, t):
+        return self.connu is None or self.est_toi(t)
+
+    def reviens(self, t):
+        """Vrai une seule fois : tu etais parti, et ton visage est de retour."""
+        if self.connu is None or not self.retour or not self.est_toi(t):
+            return False
+        self.retour = False
+        return True
+
+    def apprendre(self):
+        if self.pret:
+            self.lecon = []
+
+    def effacer(self):
+        self.connu, self.lecon, self.toi = None, None, []
+        try:
+            os.remove(os.path.join(self.dossier, "visage.npy"))
+        except OSError:
+            pass
+        self._dire("VISAGE EFFACE")
+
+    def _dire(self, m):
+        self.message, self.t_message = m, time.time()
+
+    # --- le travail
+    def _telecharger(self):
+        import hashlib
+        import urllib.request
+
+        chemins = []
+        for nom, empreinte in self.MODELES:
+            chemin = os.path.join(self.dossier, os.path.basename(nom))
+            if not os.path.exists(chemin):
+                print("Telechargement : " + os.path.basename(nom), flush=True)
+                with urllib.request.urlopen(self.SOURCE + nom, timeout=60) as r:
+                    contenu = r.read()
+                if hashlib.sha256(contenu).hexdigest() != empreinte:
+                    raise ValueError("fichier abime")
+                with open(chemin + ".tmp", "wb") as f:
+                    f.write(contenu)
+                os.replace(chemin + ".tmp", chemin)
+            chemins.append(chemin)
+        return chemins
+
+    def _travail(self):
+        try:
+            import cv2
+            import numpy as np
+
+            trouver, reconnaitre = self._telecharger()
+            self.trouveur = cv2.FaceDetectorYN.create(trouver, "", (320, 240), 0.8)
+            self.lecteur = cv2.FaceRecognizerSF.create(reconnaitre, "")
+            fichier = os.path.join(self.dossier, "visage.npy")
+            if os.path.exists(fichier):
+                self.connu = np.load(fichier, allow_pickle=False)
+            self.pret = True
+        except Exception as exc:
+            print(f"Visages indisponibles ({exc})", flush=True)
+            return
+        while not self.fini:
+            if not self.reveil.wait(1):
+                continue
+            self.reveil.clear()
+            try:
+                self._regarder(cv2, np, self.image, self.t_image)
+            except Exception as exc:
+                print(f"Visage : {exc}", flush=True)
+            self.image = None
+
+    def _regarder(self, cv2, np, image, t):
+        h, l = image.shape[:2]
+        petite = cv2.resize(image, (320, round(320 * h / l)), interpolation=cv2.INTER_AREA)
+        self.trouveur.setInputSize((petite.shape[1], petite.shape[0]))
+        _, f = self.trouveur.detect(petite)
+        f = [] if f is None else sorted(f, key=lambda q: -q[2] * q[3])
+        k = l / 320
+        self.boites, self.t_boites = [(q[0] * k / l, q[1] * k / h, q[2] * k / l, q[3] * k / h) for q in f], t
+        if not f:
+            if self.t_present is not None and t - self.t_present > ABSENT:
+                self.retour, self.toi = True, []
+            self.t_present = t if self.t_present is None else self.t_present
+            return
+        self.t_present = t
+        if self.connu is None and self.lecon is None:
+            return
+        grand = f[0].copy()
+        if grand[2] * k < 60:                # trop loin pour etre sur
+            return
+        grand[:14] *= k
+        e = self.lecteur.feature(self.lecteur.alignCrop(image, grand)).flatten()
+        e = e / (np.linalg.norm(e) + 1e-9)
+        if self.lecon is not None:
+            self._lecon(np, e, len(f))
+        elif self.connu is not None:
+            self.ressemble = float(np.sort(self.connu @ e)[-5:].mean())
+            if self.ressemble > TOI:
+                self.toi = [*self.toi[-9:], t]
+
+    def _lecon(self, np, e, combien):
+        if combien > 1:
+            return self._dire("UNE SEULE PERSONNE SVP")
+        if self.lecon and float(np.mean(np.array(self.lecon) @ e)) < 0.3:      # quelqu'un d'autre s'est glisse
+            return None
+        self.lecon.append(e)
+        n = len(self.lecon)
+        self._dire(f"{('REGARDE LA CAMERA', 'TOURNE UN PEU LA TETE', 'APPROCHE / RECULE')[min(2, n * 3 // 40)]} {n * 100 // 40}%")
+        if n >= 40:
+            self.connu, self.lecon = np.array(self.lecon, dtype=np.float32), None
+            np.save(os.path.join(self.dossier, "visage.npy"), self.connu)
+            self._dire("VISAGE APPRIS !")
+        return None
+
+
 class Claquement:
     """Reconnait un « clac » : bruit soudain, aigu et court. Regle sur de vrais enregistrements de claps, clavier, souris et portes."""
 
@@ -255,13 +414,13 @@ class Claquement:
         return self.debut is not None and t - max(self.debut, self.son) > 4
 
 
-def deux_claps(liste, t, depuis):
+def deux_claps(liste, t, depuis, fort=MAINS_FORT):
     """Exactement deux claps semblables, bien espaces, avec du calme avant et apres (sinon : clavier, applaudissements)."""
     if len(liste) < 2:
         return False
     (t1, f1, *m1), (t2, f2, *m2) = liste[-2:]
     return (t1 > depuis and 0.58 < t - t2 < 1.3 and 0.16 < t2 - t1 < 1.0 and all(m1 + m2)
-            and min(f1, f2) > MAINS_FORT and max(f1, f2) < 4 * min(f1, f2)
+            and min(f1, f2) > fort and max(f1, f2) < 4 * min(f1, f2)
             and not any(t1 - 0.9 < q[0] < t1 and q[1] > 0.2 * min(f1, f2) for q in liste[:-2]))
 
 
@@ -298,6 +457,8 @@ class Gestes:
         self.pos, self.t_pos, self.autre, self.n_autre = None, -9.0, None, 0   # la main qui commande ; l'autre main
         self.zoom, self.n_lache, self.libre, self.duo, self.t_duo = None, 0, -9.0, "", 0.0
         self.attente, self.fenetre, self.alt = None, False, False
+        self.frappes, self.bruits, self.entendu, self.fort = [], [], -9.0, MAINS_FORT
+        self.permis, self.refus = (lambda t: True), -9.0      # permis : le bon visage est-il la ?
         self.t_ouvert, self.arme, self.n_poing, self.t_attrape, self.repos = -9.0, False, 0, -9.0, -9.0
 
     def raz(self):
@@ -343,6 +504,10 @@ class Gestes:
 
     def mains(self, liste, t):
         """Point d'entree : toutes les mains vues dans l'image. Une seule commande le curseur."""
+        if liste and not self.veille and self.tape(t):
+            self.autre, self.n_autre, self.duo, self.zoom = None, 0, "", None
+            self.perdue()
+            return "clavier"
         if not liste:
             self.autre, self.n_autre, self.duo = None, 0, ""
             self._fin_zoom(t)
@@ -371,7 +536,7 @@ class Gestes:
                 self.duo, self.t_duo = duo, t
             if duo and t - self.t_duo >= 1.0 and t > self.repos and (duo == "ouvertes") == self.veille:
                 self.repos, self.t_duo = t + 1.5, t + 9
-                self.basculer()
+                self.ouvrir(t) if self.veille else self.basculer()
                 return "veille" if self.veille else ""
         else:
             self.duo = ""
@@ -440,10 +605,43 @@ class Gestes:
 
     def ecoute(self, t):
         """En veille, avec un micro : taper deux fois des mains rouvre tout."""
-        if self.veille and self.clac and deux_claps(self.clac.liste, t, self.repos):
+        if not self.clac:
+            return
+        self._apprendre_clavier(t)
+        if self.veille and deux_claps(self.clac.liste, t, self.repos, self.fort):
             self.repos = t + 1.0
             self.clac_vu = self.clac.quand
+            if self.touche_pendant(t - 2.6, t):      # c'etait le clavier ou la souris
+                return
+            self.ouvrir(t)
+
+    def ouvrir(self, t):
+        """Rouvre Jarvis ; si un visage a ete appris, il faut que ce soit le bon."""
+        if self.permis(t):
             self.basculer()
+        else:
+            self.refus = t
+
+    # --- Clavier : Windows dit quand une vraie touche est enfoncee. Un bruit au meme moment n'est donc pas un clap.
+    def frappe(self, t):
+        self.frappes = [q for q in self.frappes if q > t - 5] + [t]
+
+    def touche_pendant(self, t1, t2):
+        return any(t1 <= q <= t2 for q in self.frappes)
+
+    def tape(self, t):
+        """En train d'ecrire : les mains au-dessus du clavier ne doivent rien faire."""
+        return len([q for q in self.frappes if q > t - 1.2]) >= 2 and self.frappes[-1] > t - 0.8
+
+    def _apprendre_clavier(self, t):
+        """Retient la force du bruit de CE clavier : des mains doivent taper plus fort que lui."""
+        for q in self.clac.liste:
+            if q[0] > self.entendu and t - q[0] > 0.3:
+                self.entendu = q[0]
+                if self.touche_pendant(q[0] - 0.2, q[0] + 0.2):
+                    self.bruits = [*self.bruits[-39:], q[1]]
+                    if len(self.bruits) >= 8:
+                        self.fort = max(MAINS_FORT, min(0.12, 1.5 * sorted(self.bruits)[len(self.bruits) // 2]))
 
     def _claquer(self, p, t, pm=9.0):
         """Pouce et majeur colles, puis separes au moment du « clac ». Il faut l'image ET le son."""
@@ -451,7 +649,8 @@ class Gestes:
             return False
         # Le majeur qui tombe d'un coup dans la paume compte aussi, meme si le pouce le touche encore.
         tombe = p is not None and self.majeur < self.majeur_contact - 0.3 and t - self.t_contact < 0.5
-        if p is not None and pm < CONTACT and p[0][1] > p[9][1] and not tombe:   # main levee
+        levee = p is not None and p[0][1] - p[9][1] > 0.5 * math.hypot((p[0][0] - p[9][0]) * self.ratio, p[0][1] - p[9][1])
+        if pm < CONTACT and levee and not tombe:         # main levee, pas posee sur le clavier
             suite = t - self.t_contact < 0.3
             self.n_contact = self.n_contact + 1 if suite else 1
             self.majeur_contact = self.majeur
@@ -460,6 +659,9 @@ class Gestes:
         son = self.clac.quand
         if ((pm < SEPARE and not tombe) or self.n_contact < 2 or son <= self.clac_vu or t - son > 0.7
                 or not -0.3 < son - self.t_contact < 0.5 or t < self.repos):
+            return False
+        if self.touche_pendant(son - 1.0, t):            # une touche du clavier, pas un claquement
+            self.clac_vu, self.n_contact = son, 0
             return False
         self.clac_vu, self.n_contact, self.repos = son, 0, t + 1.0
         self.basculer()
@@ -475,7 +677,7 @@ class Gestes:
                 self.arme = False
                 if t - self.t_ouvert <= ATTRAPE_VITE and t > self.repos:
                     if t - self.t_attrape <= ATTRAPE_DEUX:
-                        self.basculer()
+                        self.ouvrir(t) if self.veille else self.basculer()
                         self.t_attrape, self.repos = -9.0, t + 1.5   # evite de fermer puis rouvrir d'un coup
                     else:
                         self.t_attrape = t
@@ -750,6 +952,7 @@ class Windows:
             f = getattr(self.u, nom)
             f.argtypes, f.restype = args, retour
         self.RECT, self.tient = wintypes.RECT, None
+        self.injecte, self.alt, self.basses = -9.0, False, set()
         self.lisse = Lisse(self.position, self._ecrire, self._trainer)
         threading.Thread(target=self._glisser, daemon=True).start()
 
@@ -824,7 +1027,22 @@ class Windows:
             moitie = (z.right - z.left) // 2
             self.u.SetWindowPos(f, None, z.left if x < self.l / 2 else z.left + moitie, z.top, moitie, z.bottom - z.top, 0x0004 | 0x0010)
 
+    def vraie_touche(self, souris=False):
+        """Une vraie touche vient-elle d'etre enfoncee ? (seulement oui ou non : laquelle n'est ni gardee ni regardee)"""
+        neuves, basses = False, set()
+        for c in range(1, 255):
+            if c in (1, 2, 4, 5, 6) and not souris:
+                continue
+            e = self.u.GetAsyncKeyState(c)
+            if e & 0x8000:
+                basses.add(c)
+            if e & 1 or (e & 0x8000 and c not in self.basses):
+                neuves = True
+        self.basses = basses
+        return neuves and not self.alt and time.time() - self.injecte > 0.25      # pas celles de Jarvis lui-meme
+
     def touche_alt(self, bas):
+        self.injecte, self.alt = time.time(), bas
         self.u.keybd_event(0x12, 0, 0 if bas else 2, 0)
 
     def fenetre_suivante(self, sens):
@@ -837,12 +1055,14 @@ class Windows:
         self.touches(0x5B, 0x44)          # Win + D
 
     def zoom(self, n):
+        self.injecte = time.time()
         self.u.keybd_event(0x11, 0, 0, 0)
         self.defiler(120 * n)
         self.u.keybd_event(0x11, 0, 2, 0)
 
     # --- musique
     def _media(self, code, n=1):
+        self.injecte = time.time()
         for _ in range(n):
             self.u.keybd_event(code, 0, 1, 0)
             self.u.keybd_event(code, 0, 3, 0)
@@ -864,6 +1084,7 @@ class Windows:
         self.u.mouse_event(0x0800, 0, 0, n & 0xFFFFFFFF, 0)
 
     def touches(self, *codes):
+        self.injecte = time.time()
         for c in codes:
             self.u.keybd_event(c, 0, 0, 0)
         for c in reversed(codes):
@@ -908,7 +1129,7 @@ class Windows:
 
 
 NOMS = {"main": "CURSEUR", "clic": "CLIC", "clic droit": "CLIC DROIT", "defile": "DEFILER", "poing": "PAUSE",
-        "pouce": "DICTEE (tenir)", "appel": "CLAVIER (tenir)", "veille": "VEILLE", "veille2": "VEILLE: 2 CLAPS", "souris": "SOURIS PRIORITAIRE", "fenetre": "FENETRE", "trois": "CHANGER DE FENETRE", "son": "MUSIQUE", "rock": "LECTURE / PAUSE", "zoom": "ZOOM", "": "MONTRE TA MAIN"}
+        "pouce": "DICTEE (tenir)", "appel": "CLAVIER (tenir)", "veille": "VEILLE", "veille2": "VEILLE: 2 CLAPS", "souris": "SOURIS PRIORITAIRE", "fenetre": "FENETRE", "trois": "CHANGER DE FENETRE", "son": "MUSIQUE", "rock": "LECTURE / PAUSE", "zoom": "ZOOM", "clavier": "TU ECRIS : PAUSE", "": "MONTRE TA MAIN"}
 
 
 def seul():
@@ -988,7 +1209,10 @@ def lancer():
     cam.set(cv2.CAP_PROP_FPS, 30)
     cam.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     cam = Images(cam)
-    gestes, titre, rates, numero, veille = Gestes(Windows(), ecouter()), "Jarvis Gestes (Q = quitter)", 0, 0, False
+    windows = Windows()
+    gestes, titre, rates, numero, veille = Gestes(windows, ecouter()), "Jarvis Gestes (Q = quitter)", 0, 0, False
+    visages = Visages(os.path.dirname(os.path.abspath(__file__)))
+    gestes.permis = visages.permis
     cv2.namedWindow(titre, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(titre, 320, 240)
     cv2.setWindowProperty(titre, cv2.WND_PROP_TOPMOST, 1)
@@ -1016,11 +1240,18 @@ def lancer():
                     pass
                 if relance:
                     break
+            if windows.vraie_touche(gestes.veille):
+                gestes.frappe(time.time())
             gestes.ecoute(time.time())
+            if not gestes.veille:
+                visages.retour = False           # il faut partir APRES avoir ferme Jarvis
+            elif visages.reviens(time.time()):
+                gestes.basculer()
             if gestes.veille and numero % 2:
                 continue   # en veille : une image sur deux, moins de processeur
             image = cv2.flip(image, 1)   # comme un miroir
             h, l = image.shape[:2]
+            visages.voir(image, time.time())
             debut = time.perf_counter()
             trouvees = detecteur(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
             fin = time.perf_counter()
@@ -1032,7 +1263,7 @@ def lancer():
                     detecteur.close()
                     detecteur = Detecteur(0)
             gestes.ratio = l / h
-            vues = suivi(trouvees, time.time(), l / h)
+            vues = suivi(trouvees, time.time(), l / h, visages.cadres(time.time()))
             etat = gestes.mains(vues, time.time())
             for p in suivi.vues():       # seulement les mains vraiment vues dans cette image
                 px = [(round(x * l * 16), round(y * h * 16)) for x, y in p]      # 1/16 de pixel
@@ -1058,8 +1289,26 @@ def lancer():
                 cv2.rectangle(image, (l - 22, h - 12 - int(min(1, gestes.clac.niveau * 4) ** 0.5 * (h - 80))), (l - 10, h - 12), (120, 255, 120), -1)
                 if muet:
                     cv2.putText(image, "MICRO MUET", (12, h - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (60, 60, 255), 2)
+            maintenant = time.time()
+            for a, b, c, d in visages.cadres(maintenant):
+                cv2.rectangle(image, (int(a * l), int(b * h)), (int((a + c) * l), int((b + d) * h)), (120, 255, 120) if visages.est_toi(maintenant) else (200, 200, 200), 2)
+            if maintenant - gestes.refus < 2.5:
+                bas = "VISAGE PAS RECONNU"
+            elif maintenant - visages.t_message < 2.5:
+                bas = visages.message
+            elif visages.pret and visages.connu is None:
+                bas = "F = APPRENDRE TON VISAGE"
+            else:
+                bas = "C'EST TOI" if visages.connu is not None and visages.est_toi(maintenant) else ""
+            if bas:
+                cv2.putText(image, bas, (12, h - 44), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (120, 255, 120), 2)
             cv2.imshow(titre, image)
-            if cv2.waitKey(1) & 0xFF in (ord("q"), ord("Q"), 27) or cv2.getWindowProperty(titre, cv2.WND_PROP_VISIBLE) < 1:
+            touche = cv2.waitKey(1) & 0xFF
+            if touche in (ord("f"), ord("F")):
+                visages.apprendre()
+            elif touche in (ord("e"), ord("E")):
+                visages.effacer()
+            if touche in (ord("q"), ord("Q"), 27) or cv2.getWindowProperty(titre, cv2.WND_PROP_VISIBLE) < 1:
                 break
     finally:
         gestes.perdue()
