@@ -30,7 +30,7 @@ import sys
 import threading
 import time
 
-VERSION = "2026.12.27.2"
+VERSION = "2026.12.27.3"
 
 MARGE = 0.22          # bord de l'image qu'on n'a pas besoin d'atteindre pour aller au bord de l'ecran
 PINCE_ON, PINCE_OFF = 0.30, 0.43   # distance pouce-doigt / taille de la main
@@ -44,6 +44,8 @@ TENIR_FENETRE = 0.25  # secondes a tenir avant que la fenetre suive
 PAS_FENETRE, PAS_HAUT = 0.09, 0.13     # trois doigts : distance pour changer de fenetre, puis pour haut / bas
 PAS_VOLUME = 7        # degres de rotation pour un cran de volume
 PAS_ZOOM = 1.10       # ecart des mains (x 1,10) pour un cran de zoom
+GARDER = 0.12         # secondes : une main qui disparait un instant n'est pas perdue
+STABLE = 0.006        # bouger moins que ca (part de l'image) = tremblement, a lisser
 PAGE_JARVIS = "http://localhost:8765"
 ATTRAPE_VITE, ATTRAPE_DEUX = 0.45, 1.6   # duree max d'une fermeture ; delai max entre les deux
 
@@ -51,7 +53,7 @@ ATTRAPE_VITE, ATTRAPE_DEUX = 0.45, 1.6   # duree max d'une fermeture ; delai max
 class Filtre:
     """Filtre « one euro » : enleve les tremblements a l'arret, reste vif quand la main bouge vite."""
 
-    def __init__(self, mini=1.0, beta=6.0):
+    def __init__(self, mini=1.2, beta=9.0):
         self.mini, self.beta, self.x, self.dx, self.t = mini, beta, None, 0.0, 0.0
 
     @staticmethod
@@ -69,6 +71,48 @@ class Filtre:
         self.dx += self._a(1.0, dt) * (d - self.dx)
         self.x += self._a(self.mini + self.beta * abs(self.dx), dt) * (x - self.x)
         return self.x
+
+
+class Suivi:
+    """Entre MediaPipe et les gestes : retire les mains vues en double, garde une main qui clignote, et stabilise les
+    points a l'arret. En mouvement les points passent tels quels : aucun retard sur la vraie main."""
+
+    def __init__(self):
+        self.t = 0.0
+        self.liste = []       # une entree par main : points p, derniere fois vue t
+
+    def __call__(self, mains, t, ratio=4 / 3):
+        ecart = lambda a, b: sum(math.hypot((q[0] - r[0]) * ratio, q[1] - r[1]) for q, r in zip(a, b)) / len(a)
+        centre = lambda p: (sum(q[0] for q in p) / len(p), sum(q[1] for q in p) / len(p))
+        taille = lambda p: max(0.03, math.hypot((p[0][0] - p[9][0]) * ratio, p[0][1] - p[9][1]))
+        uniques = []
+        for p in mains:
+            if all(ecart(p, q) > 0.45 * min(taille(p), taille(q)) for q in uniques):
+                uniques.append(p)
+        libres, neuves = [m for m in self.liste if t - m["t"] <= GARDER], []
+        paires = sorted(((ecart(p, m["p"]), i, j) for i, p in enumerate(uniques) for j, m in enumerate(libres)))
+        pris, vus = {}, set()
+        for e, i, j in paires:
+            if i not in pris and j not in vus and e < 1.5 * taille(uniques[i]):
+                pris[i] = j
+                vus.add(j)
+        for i, p in enumerate(uniques):
+            if i in pris:
+                avant = libres[pris[i]]["p"]
+                (x, y), (x0, y0) = centre(p), centre(avant)
+                bouge = 2.5 * math.hypot((x - x0) * ratio, y - y0)
+                lisse = []
+                for (a, b), (a0, b0) in zip(p, avant):
+                    k = min(1.0, max(0.2, max(bouge, math.hypot((a - a0) * ratio, b - b0)) / STABLE))
+                    lisse.append((a0 + (a - a0) * k, b0 + (b - b0) * k))
+                p = lisse
+            neuves.append({"p": p, "t": t})
+        gardees = [m for j, m in enumerate(libres) if j not in vus]       # perdue depuis un instant : on la garde
+        self.liste, self.t = (neuves + gardees)[:2], t
+        return [m["p"] for m in self.liste]
+
+    def vues(self):
+        return [m["p"] for m in self.liste if m["t"] == self.t]
 
 
 class Claquement:
@@ -854,67 +898,83 @@ def lancer():
     cv2.resizeWindow(titre, 320, 240)
     cv2.setWindowProperty(titre, cv2.WND_PROP_TOPMOST, 1)
     print("Pret ! Montre ta main a la webcam.", flush=True)
-    dessin = mp.solutions.drawing_utils
     fichier, relance = os.path.abspath(__file__), False
-    date, prochain = os.path.getmtime(fichier), time.time() + 3
+    date, prochain, detecteur = os.path.getmtime(fichier), time.time() + 3, None
     try:
-        with mp.solutions.hands.Hands(max_num_hands=2, model_complexity=0, min_detection_confidence=0.5,
-                                      min_tracking_confidence=0.5) as detecteur:
-            while True:
-                ok, image = cam.read()
-                if not ok:
-                    rates += 1
-                    gestes.perdue()
-                    if rates > 20:
-                        sys.exit("La webcam ne repond plus.")
-                    time.sleep(0.05)
-                    continue
-                rates, numero = 0, numero + 1
-                if time.time() > prochain:   # mis a jour par Jarvis : on se relance avec la nouvelle version
-                    prochain = time.time() + 3
-                    try:
-                        relance = os.path.getmtime(fichier) != date
-                    except OSError:
-                        pass
-                    if relance:
-                        break
-                gestes.ecoute(time.time())
-                if gestes.veille and numero % 2:
-                    continue   # en veille : une image sur deux, moins de processeur
-                image = cv2.flip(image, 1)   # comme un miroir
-                h, l = image.shape[:2]
-                r = detecteur.process(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
-                gestes.ratio = l / h
-                vues = r.multi_hand_landmarks or []
-                etat = gestes.mains([[(q.x, q.y) for q in m.landmark] for m in vues], time.time())
-                for m in vues:
-                    dessin.draw_landmarks(image, m, mp.solutions.hands.HAND_CONNECTIONS)
-                cv2.rectangle(image, (int(l * MARGE), int(h * MARGE)), (int(l * (1 - MARGE)), int(h * (1 - MARGE))), (255, 216, 63), 1)
-                cv2.rectangle(image, (0, 0), (l, 44), (15, 7, 3), -1)
-                if etat and time.time() - gestes.t_attrape < ATTRAPE_DEUX:
-                    etat = "ENCORE = OUVRIR" if gestes.veille else "ENCORE = FERMER"
-                elif gestes.veille:
-                    etat = "veille2" if gestes.clac else "veille"
-                if gestes.veille != veille:   # en veille, la petite fenetre ne reste plus par-dessus les autres
-                    veille = gestes.veille
-                    cv2.setWindowProperty(titre, cv2.WND_PROP_TOPMOST, 0 if veille else 1)
-                cv2.putText(image, NOMS.get(etat, etat), (12, 32), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 216, 63), 2)
-                if gestes.clac and time.time() - gestes.clac.quand < 0.6:
-                    cv2.putText(image, "CLAC", (l - 110, 32), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
-                cv2.putText(image, f"MAINS : {len(vues)}   v{VERSION[8:]}", (12, 64), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (120, 255, 120), 2)
-                if gestes.clac:              # barre du micro : elle doit bouger quand on tape des mains
-                    muet = gestes.clac.muet(time.time())
-                    cv2.rectangle(image, (l - 22, h - 12 - int(min(1, gestes.clac.niveau * 4) ** 0.5 * (h - 80))), (l - 10, h - 12), (120, 255, 120), -1)
-                    if muet:
-                        cv2.putText(image, "MICRO MUET", (12, h - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (60, 60, 255), 2)
-                cv2.imshow(titre, image)
-                if cv2.waitKey(1) & 0xFF in (ord("q"), ord("Q"), 27) or cv2.getWindowProperty(titre, cv2.WND_PROP_VISIBLE) < 1:
+        # Modele precis (1) ; si le PC ne suit pas, on passe au modele rapide (0).
+        creer = lambda precis: mp.solutions.hands.Hands(max_num_hands=2, model_complexity=precis, min_detection_confidence=0.5,
+                                                        min_tracking_confidence=0.5)
+        suivi, precis, detecteur, durees, passages = Suivi(), 1, creer(1), [], []
+        while True:
+            ok, image = cam.read()
+            if not ok:
+                rates += 1
+                gestes.perdue()
+                if rates > 20:
+                    sys.exit("La webcam ne repond plus.")
+                time.sleep(0.05)
+                continue
+            rates, numero = 0, numero + 1
+            if time.time() > prochain:   # mis a jour par Jarvis : on se relance avec la nouvelle version
+                prochain = time.time() + 3
+                try:
+                    relance = os.path.getmtime(fichier) != date
+                except OSError:
+                    pass
+                if relance:
                     break
+            gestes.ecoute(time.time())
+            if gestes.veille and numero % 2:
+                continue   # en veille : une image sur deux, moins de processeur
+            image = cv2.flip(image, 1)   # comme un miroir
+            h, l = image.shape[:2]
+            debut = time.perf_counter()
+            r = detecteur.process(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
+            fin = time.perf_counter()
+            passages = [q for q in passages if q > fin - 1] + [fin]
+            if precis and r.multi_hand_landmarks:
+                durees = [*durees[-44:], fin - debut]
+                if len(durees) == 45 and sorted(durees)[22] > 0.030:
+                    precis = 0
+                    detecteur.close()
+                    detecteur = creer(0)
+            gestes.ratio = l / h
+            vues = suivi([[(q.x, q.y) for q in m.landmark] for m in r.multi_hand_landmarks or []], time.time(), l / h)
+            etat = gestes.mains(vues, time.time())
+            for p in suivi.vues():       # seulement les mains vraiment vues dans cette image
+                px = [(round(x * l * 16), round(y * h * 16)) for x, y in p]      # 1/16 de pixel
+                for a, b in mp.solutions.hands.HAND_CONNECTIONS:
+                    cv2.line(image, px[a], px[b], (255, 255, 255), 2, cv2.LINE_AA, 4)
+                for q in px:
+                    cv2.circle(image, q, 4 * 16, (60, 60, 255), -1, cv2.LINE_AA, 4)
+            cv2.rectangle(image, (int(l * MARGE), int(h * MARGE)), (int(l * (1 - MARGE)), int(h * (1 - MARGE))), (255, 216, 63), 1)
+            cv2.rectangle(image, (0, 0), (l, 44), (15, 7, 3), -1)
+            if etat and time.time() - gestes.t_attrape < ATTRAPE_DEUX:
+                etat = "ENCORE = OUVRIR" if gestes.veille else "ENCORE = FERMER"
+            elif gestes.veille:
+                etat = "veille2" if gestes.clac else "veille"
+            if gestes.veille != veille:   # en veille, la petite fenetre ne reste plus par-dessus les autres
+                veille = gestes.veille
+                cv2.setWindowProperty(titre, cv2.WND_PROP_TOPMOST, 0 if veille else 1)
+            cv2.putText(image, NOMS.get(etat, etat), (12, 32), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 216, 63), 2)
+            if gestes.clac and time.time() - gestes.clac.quand < 0.6:
+                cv2.putText(image, "CLAC", (l - 110, 32), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
+            cv2.putText(image, f"MAINS : {len(suivi.vues())}   {len(passages)} images/s{'' if precis else ' (rapide)'}   v{VERSION[8:]}", (12, 64), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (120, 255, 120), 2)
+            if gestes.clac:              # barre du micro : elle doit bouger quand on tape des mains
+                muet = gestes.clac.muet(time.time())
+                cv2.rectangle(image, (l - 22, h - 12 - int(min(1, gestes.clac.niveau * 4) ** 0.5 * (h - 80))), (l - 10, h - 12), (120, 255, 120), -1)
+                if muet:
+                    cv2.putText(image, "MICRO MUET", (12, h - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (60, 60, 255), 2)
+            cv2.imshow(titre, image)
+            if cv2.waitKey(1) & 0xFF in (ord("q"), ord("Q"), 27) or cv2.getWindowProperty(titre, cv2.WND_PROP_VISIBLE) < 1:
+                break
     finally:
         gestes.perdue()
         if gestes.clac:
             gestes.clac.flux.close()
         cam.release()
+        if detecteur:
+            detecteur.close()
         cv2.destroyAllWindows()
 
 
