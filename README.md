@@ -61,7 +61,7 @@ Il lit tes courriels, connaît ton agenda, te rappelle tes rendez-vous et te fai
 - **Anti-veille** : tant que la fenêtre Jarvis est ouverte sur le PC (ou que le téléphone vient de servir), Windows ne se met pas en veille ; l'écran peut s'éteindre. Désactiver : `"anti_veille": false` dans assistant.json.
 - **Mise à jour** : appli du téléphone → Réglages → « Mettre à jour », ou « Jarvis, mets-toi à jour ». Prend la version de cette branche si son `VERSION` est plus récent, l'essaie à part, garde l'ancienne (`~/jarvis_voix_ancien.py`) et la remet si la nouvelle plante.
 - **Démarrage avec Windows** : `~/.jarvis-voix/bin/python ~/jarvis_voix.py demarrage` (Jarvis + gestes ; enlever : `… demarrage retirer`).
-- **Gestes** (`windows/`) : contrôle de Windows à la webcam.
+- **Gestes** (`windows/`) : contrôle de Windows à la webcam (souris, fenêtres, musique, zoom à deux mains). La liste des gestes est en haut de `windows/jarvis_gestes.py`.
 - **Voix et IA** : appli du téléphone → Réglages (écouter et choisir la voix, débit, IA « Rapide » qwen3.5:4b ou « Intelligente » qwen3.5:9b). Le contexte de l'IA s'ajuste une fois pour entrer au complet dans la carte graphique (`~/.openjarvis/vitesse.json`).
 - **Journal de trading** : « J'ai acheté 0,1 lot d'or à 3 640, vendu à 3 655 », « J'ai fermé mon trade à 3 620 », « Mes résultats de la semaine », « Efface mon dernier trade » (`~/.openjarvis/trades.json` ; montants estimés, 1 lot = 100 onces, sans les frais).
 - **Leçons de code**, **lecture de papiers** (photo lue par l'IA locale, jamais gardée), **« Où est mon char ? »** (position gardée sur le téléphone) et **traducteur** français ↔ anglais / espagnol : appli du téléphone.

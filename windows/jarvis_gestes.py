@@ -2,15 +2,24 @@
 
 Tout se passe sur l'ordinateur : aucune image ni aucun son n'est enregistre ou envoye.
 
-  Main ouverte, bouger        -> deplacer le curseur
+  UNE MAIN
+  Main ouverte, bouger        -> deplacer le curseur (lentement = plus precis)
   Pouce + index               -> clic (garder pince = glisser ; deux fois = double-clic)
   Pouce + majeur              -> clic droit
+  Pouce + index + majeur      -> attraper une fenetre et la deplacer (haut = plein ecran, cotes = moitie)
   Index + majeur leves (V)    -> defiler (monter / descendre la main)
+  Trois doigts leves          -> gauche / droite : changer de fenetre ; haut : toutes les fenetres ; bas : bureau
+  Pouce + index en L          -> tourner : volume ; balayer vite : chanson suivante / precedente
+  Index + petit doigt 0,5 s   -> musique : lecture / pause
   Poing ferme                 -> pause (pour replacer la main)
   Pouce leve 1 s              -> dictee vocale Windows (Win+H)
   Pouce + petit doigt 1 s     -> clavier a l'ecran
   Claquer des doigts          -> fermer Jarvis et mettre les gestes en veille
   Taper 2 fois des mains      -> tout rouvrir (au son, la main n'a pas besoin d'etre visible)
+  DEUX MAINS
+  Pincer des deux mains, ecarter / rapprocher -> zoom
+  Deux poings 1 s             -> fermer Jarvis (sans bruit)
+  Deux mains ouvertes 1 s     -> tout rouvrir (sans bruit)
   (sans micro : main ouverte -> poing, vite, deux fois de suite)
 La vraie souris reste toujours prioritaire. Touche Q ou X de la fenetre : quitter.
 """
@@ -21,15 +30,20 @@ import sys
 import threading
 import time
 
-VERSION = "2026.12.26.3"
+VERSION = "2026.12.27.1"
 
 MARGE = 0.22          # bord de l'image qu'on n'a pas besoin d'atteindre pour aller au bord de l'ecran
-PINCE_ON, PINCE_OFF = 0.28, 0.42   # distance pouce-doigt / taille de la main
-TENUE = {"pouce": 1.0, "appel": 1.0}   # secondes a tenir
+PINCE_ON, PINCE_OFF = 0.30, 0.43   # distance pouce-doigt / taille de la main
+TENUE = {"pouce": 1.0, "appel": 1.0, "rock": 0.5}   # secondes a tenir
 VITESSE_DEFILE = 2600
 RECUL, GLISSER = 0.12, 0.035   # clic : position d'il y a 0,12 s ; mouvement minimal pour glisser
-CONTACT, SEPARE = 0.36, 0.42   # claquement : pouce et majeur colles, puis separes
-MAINS_FORT = 0.02     # force minimale d'un claquement de mains (baisser s'il n'est pas entendu)
+CONTACT, SEPARE = 0.40, 0.46   # claquement : pouce et majeur colles, puis separes
+MAINS_FORT = 0.015    # force minimale d'un claquement de mains (baisser s'il n'est pas entendu)
+PINCE_TROIS = 0.27    # pouce, index et majeur ensemble : attraper une fenetre
+TENIR_FENETRE = 0.25  # secondes a tenir avant que la fenetre suive
+PAS_FENETRE, PAS_HAUT = 0.09, 0.13     # trois doigts : distance pour changer de fenetre, puis pour haut / bas
+PAS_VOLUME = 7        # degres de rotation pour un cran de volume
+PAS_ZOOM = 1.10       # ecart des mains (x 1,10) pour un cran de zoom
 PAGE_JARVIS = "http://localhost:8765"
 ATTRAPE_VITE, ATTRAPE_DEUX = 0.45, 1.6   # duree max d'une fermeture ; delai max entre les deux
 
@@ -58,11 +72,12 @@ class Filtre:
 
 
 class Claquement:
-    """Reconnait un « clac » : bruit soudain, aigu et tres court. La voix, plus longue et plus grave, est ignoree."""
+    """Reconnait un « clac » : bruit soudain, aigu et court. Regle sur de vrais enregistrements de claps, clavier, souris et portes."""
 
     def __init__(self, freq):
         self.freq, self.fond, self.avant, self.reste = freq, 0.002, 0.0, None
-        self.quand, self.liste = -9.0, []   # liste : derniers bruits (moment, force)
+        self.quand, self.liste = -9.0, []   # liste : derniers bruits (moment, force, ressemble a des mains)
+        self.niveau, self.son, self.debut = 0.0, 0.0, None
 
     def bloc(self, x, t):
         """x : environ 10 ms de son (-1 a 1). Met a jour self.quand quand un clac est confirme."""
@@ -70,30 +85,45 @@ class Claquement:
 
         aigu = float(np.sqrt(np.mean(np.diff(x) ** 2))) * self.freq / 44100
         total = float(np.sqrt(np.mean((x - x.mean()) ** 2))) + 1e-9
-        if self.reste is not None:      # on verifie que le bruit retombe vite
-            debut, pic, n, fort = self.reste
-            pic, n, fort = max(pic, aigu), n + 1, max(fort, total)
-            self.reste = (debut, pic, n, fort)
-            if n >= 8:
-                if aigu < pic * 0.3:
-                    self.quand = debut
-                    self.liste = [*self.liste[-7:], (debut, fort)]
+        self.niveau = max(total, self.niveau * 0.9)
+        self.debut = t if self.debut is None else self.debut
+        if total > 2e-6:
+            self.son = t
+        if self.reste is not None:
+            r = self.reste
+            r["n"] += 1
+            if r["n"] <= 4 and aigu > r["pic"]:      # le bruit monte encore
+                r.update(pic=aigu, ratio=aigu / total, k=r["n"])
+            elif r["n"] == r["k"] + 1:
+                r["suite"] = aigu / r["pic"]         # une souris s'arrete net, des mains resonnent un peu
+            r["fort"] = max(r["fort"], total)
+            if r["n"] >= 9:
+                r["bas"] = min(r["bas"], aigu)
+            if r["n"] >= 12:
+                if r["bas"] < r["pic"] * 0.38:       # retombe : ce n'etait ni la voix ni de la musique
+                    self.quand = r["t"]
+                    mains = 0.17 < r["ratio"] < 0.8 and r["suite"] > 0.17
+                    self.liste = [*self.liste[-7:], (r["t"], r["fort"], mains)]
                 self.reste = None
-        elif aigu > max(0.006, self.fond * 7, self.avant * 3) and aigu / total > 0.13:
-            self.reste = (t, aigu, 0, total)
+        elif aigu > max(0.0035, self.fond * 5, self.avant * 2.2) and aigu / total > 0.12:
+            self.reste = {"t": t, "pic": aigu, "ratio": aigu / total, "k": 0, "n": 0, "fort": total, "suite": 0.0, "bas": 9.0}
         else:
             self.fond += 0.03 * (aigu - self.fond)
         self.avant = aigu
 
+    def muet(self, t):
+        """Le micro ne donne que du vide : coupe dans Windows, ou bouton « muet »."""
+        return self.debut is not None and t - max(self.debut, self.son) > 4
+
 
 def deux_claps(liste, t, depuis):
-    """Exactement deux bruits forts et semblables, bien espaces, avec du calme avant et apres (sinon : clavier, applaudissements)."""
+    """Exactement deux claps semblables, bien espaces, avec du calme avant et apres (sinon : clavier, applaudissements)."""
     if len(liste) < 2:
         return False
-    (t1, f1), (t2, f2) = liste[-2:]
-    return (t1 > depuis and 0.5 < t - t2 < 1.2 and 0.18 < t2 - t1 < 0.9
-            and min(f1, f2) > MAINS_FORT and max(f1, f2) < 3 * min(f1, f2)
-            and not any(t1 - 0.9 < q < t1 for q, _ in liste[:-2]))
+    (t1, f1, *m1), (t2, f2, *m2) = liste[-2:]
+    return (t1 > depuis and 0.58 < t - t2 < 1.3 and 0.16 < t2 - t1 < 1.0 and all(m1 + m2)
+            and min(f1, f2) > MAINS_FORT and max(f1, f2) < 4 * min(f1, f2)
+            and not any(t1 - 0.9 < q[0] < t1 and q[1] > 0.2 * min(f1, f2) for q in liste[:-2]))
 
 
 def ecouter():
@@ -126,10 +156,15 @@ class Gestes:
         self.candidat, self.n = "", 0
         self.mode = ""
         self.dernier_clic = (-9.0, 0.0, 0.0)
+        self.pos, self.t_pos, self.autre, self.n_autre = None, -9.0, None, 0   # la main qui commande ; l'autre main
+        self.zoom, self.n_lache, self.libre, self.duo, self.t_duo = None, 0, -9.0, "", 0.0
+        self.attente, self.fenetre, self.alt = None, False, False
         self.t_ouvert, self.arme, self.n_poing, self.t_attrape, self.repos = -9.0, False, 0, -9.0, -9.0
 
     def raz(self):
         self.fx, self.fy, self.defile_y, self.reste = Filtre(), Filtre(), None, 0.0
+        self.visees = []
+        self.trois, self.angle, self.tours, self.balai, self.t_balai = None, None, 0.0, [], -9.0
         self.trace, self.ancre, self.dx, self.dy = [], None, 0.0, 0.0   # trace : positions recentes ; ancre : ou on a clique
 
     def perdue(self, t=None):
@@ -149,7 +184,91 @@ class Gestes:
     def relacher(self):
         if self.gauche:
             self.pc.bouton(False)
-        self.gauche = self.droit = False
+        if self.fenetre:
+            self.pc.lacher()
+        self.gauche = self.droit = self.fenetre = False
+        self.attente = None
+        self._lacher_alt()
+
+    def _lacher_alt(self):
+        if self.alt:                 # ne jamais laisser la touche Alt enfoncee
+            self.pc.touche_alt(False)
+            self.alt = False
+
+    # --- Deux mains -------------------------------------------------------------------------------------------
+    def _mesure(self, p):
+        d = lambda a, b: math.hypot((p[a][0] - p[b][0]) * self.ratio, p[a][1] - p[b][1])
+        taille = max(1e-4, d(0, 9), d(5, 17) * 1.2)
+        leves = sum(d(0, bout) > d(0, milieu) * 1.12 for bout, milieu in ((8, 6), (12, 10), (16, 14), (20, 18)))
+        return taille, d(4, 8) / taille, leves
+
+    def mains(self, liste, t):
+        """Point d'entree : toutes les mains vues dans l'image. Une seule commande le curseur."""
+        if not liste:
+            self.autre, self.n_autre, self.duo = None, 0, ""
+            self._fin_zoom(t)
+            self.perdue(t)
+            return ""
+        if len(liste) > 1:
+            if self.pos and t - self.t_pos < 0.8:      # toujours la meme main, meme si la webcam les inverse
+                liste = sorted(liste, key=lambda p: math.hypot(p[9][0] - self.pos[0], p[9][1] - self.pos[1]))
+            else:
+                liste = sorted(liste, key=lambda p: -self._mesure(p)[0])
+        p = liste[0]
+        self.pos, self.t_pos, autre = p[9], t, None
+        if len(liste) > 1:
+            q = liste[1]
+            (tp, pp, lp), (tq, pq, lq) = self._mesure(p), self._mesure(q)
+            loin = math.hypot((p[9][0] - q[9][0]) * self.ratio, p[9][1] - q[9][1])
+            # Une main posee, couchee ou vue en double ne compte pas.
+            if loin > 1.3 * max(tp, tq) and tq > 0.45 * tp and q[0][1] - q[9][1] > 0.45 * tq:
+                autre = q
+        self.n_autre = min(9, self.n_autre + 1) if autre else max(0, self.n_autre - 3)
+        self.autre = autre if self.n_autre >= 3 else None
+        if self.autre:
+            droite = p[0][1] - p[9][1] > 0.45 * tp
+            duo = "poings" if lp == lq == 0 and droite else "ouvertes" if min(lp, lq) >= 4 and min(pp, pq) > 0.5 and droite else ""
+            if duo != self.duo:
+                self.duo, self.t_duo = duo, t
+            if duo and t - self.t_duo >= 1.0 and t > self.repos and (duo == "ouvertes") == self.veille:
+                self.repos, self.t_duo = t + 1.5, t + 9
+                self.basculer()
+                return "veille" if self.veille else ""
+        else:
+            self.duo = ""
+        if not self.veille and (self.zoom or (self.autre and not self.gauche and not self.fenetre)):
+            if r := self._zoomer(p, self.autre, t):
+                return r
+        return self.main(p, t)
+
+    def _fin_zoom(self, t):
+        if self.zoom:
+            self.zoom, self.libre = None, t + 0.35     # les doigts se rouvrent : pas de clic par erreur
+            self.raz()
+
+    def _zoomer(self, p, q, t):
+        if q is None:
+            self.n_lache += 1
+        else:
+            (_, a, _), (_, b, _) = self._mesure(p), self._mesure(q)
+            limite = PINCE_OFF + 0.06 if self.zoom else PINCE_ON + 0.05
+            if max(a, b) < limite:
+                self.n_lache = 0
+                pt = lambda m: ((m[4][0] + m[8][0]) / 2 * self.ratio, (m[4][1] + m[8][1]) / 2)
+                (x1, y1), (x2, y2) = pt(p), pt(q)
+                ecart = max(0.02, math.hypot(x1 - x2, y1 - y2))
+                if not self.zoom:
+                    self.attente, self.ancre, self.zoom = None, None, ecart
+                n = int(math.log(ecart / self.zoom) / math.log(PAS_ZOOM))
+                if n:
+                    n = max(-3, min(3, n))
+                    self.pc.zoom(n)
+                    self.zoom *= PAS_ZOOM ** n
+                return "zoom"
+            self.n_lache += 1
+        if self.zoom and self.n_lache >= 3:
+            self._fin_zoom(t)
+        return "zoom" if self.zoom else ""
 
     def _pose(self, p):
         d = lambda a, b: math.hypot((p[a][0] - p[b][0]) * self.ratio, p[a][1] - p[b][1])
@@ -159,10 +278,10 @@ class Gestes:
         pi, pm = d(4, 8) / taille, d(4, 12) / taille
         self.majeur = d(0, 12) / taille
         self.ouverts, self.autres = sum(leve), leve[2] or leve[3]
-        if (self.gauche or self.droit) and not any(leve):
+        if (self.gauche or self.droit or self.fenetre or self.attente) and not any(leve):
             self.relacher()   # la main s'est refermee : ce n'est plus une pince
         # Pendant une pince, la main reste « ouverte » : les autres doigts sont leves.
-        if self.gauche or self.droit:
+        if self.gauche or self.droit or self.fenetre or self.attente:
             return "main", pi, pm
         if not any(leve):
             if pouce and p[4][1] < p[5][1] - taille * 0.35:
@@ -170,6 +289,12 @@ class Gestes:
             return "poing", pi, pm
         if leve == [False, False, False, True] and pouce:
             return "appel", pi, pm
+        if leve == [True, False, False, True]:
+            return "rock", pi, pm
+        if leve == [True, True, True, False] and not pouce:
+            return "trois", pi, pm
+        if leve == [True, False, False, False] and pouce and pi > 0.7:
+            return "son", pi, pm
         if leve[0] and leve[1] and not leve[2] and not leve[3]:
             return "defile", pi, pm
         return "main", pi, pm
@@ -218,13 +343,13 @@ class Gestes:
 
     # --- Viser juste : fermer les doigts fait toujours bouger un peu la main. Au moment du clic, le curseur
     # revient ou il etait juste avant et y reste, sauf si on bouge vraiment (glisser).
-    def _ancrer(self, x, y, t):
-        avant = [q for q in self.trace if q[0] <= t - RECUL]
+    def _ancrer(self, x, y, t, mx, my):
+        avant = [q for q in self.visees if q[0] <= t - RECUL]
         ax, ay = avant[-1][1:] if avant else (x, y)
         tc, cx, cy = self.dernier_clic
         if t - tc < 0.7 and math.hypot(cx - ax, cy - ay) < 0.06:
             ax, ay = cx, cy                      # double-clic : exactement au meme endroit
-        self.ancre = (ax, ay, x, y)
+        self.ancre = (ax, ay, mx, my)
         self.pc.bouger(ax, ay)
 
     def _lever_ancre(self):
@@ -234,14 +359,69 @@ class Gestes:
             self.dx, self.dy, self.ancre = ax - x, ay - y, None
 
     def _viser(self, x, y, t):
+        """x, y peuvent depasser 0-1 : c'est le curseur, pas la main, qui s'arrete au bord."""
+        avant = self.trace[-1] if self.trace else None
         self.trace = [q for q in self.trace if q[0] > t - 0.4] + [(t, x, y)]
         if self.ancre:
             ax, ay, mx, my = self.ancre
             if math.hypot(x - mx, y - my) < GLISSER:
                 return ax, ay
             self._lever_ancre()
-        self.dx, self.dy = self.dx * 0.93, self.dy * 0.93     # l'ecart se rattrape en douceur
-        return min(1, max(0, x + self.dx)), min(1, max(0, y + self.dy))
+        elif avant:
+            # Main lente : le curseur avance moins vite qu'elle (viser un petit bouton). Main rapide : il la rattrape.
+            mx, my = x - avant[1], y - avant[2]
+            v = math.hypot(mx, my) / max(1e-3, t - avant[0])
+            frein = 0.55 * (1 - min(1.0, max(0.0, (v - 0.06) / 0.35)))
+            self.dx, self.dy = self.dx - mx * frein, self.dy - my * frein
+            if v > 0.5:
+                f = math.exp(-5 * math.hypot(mx, my))
+                self.dx, self.dy = self.dx * f, self.dy * f
+            self.dx, self.dy = max(-0.25, min(0.25, self.dx)), max(-0.25, min(0.25, self.dy))
+        cx, cy = min(1, max(0, x + self.dx)), min(1, max(0, y + self.dy))
+        self.visees = [q for q in self.visees if q[0] > t - 0.4] + [(t, cx, cy)]   # ou etait le curseur
+        return cx, cy
+
+    # --- Fenetres et musique
+    def _trois_doigts(self, p, t):
+        x, y = p[9]
+        if self.trois is None:
+            self.trois = [x, y, False]
+            return "trois"
+        x0, y0, fini = self.trois
+        if fini:
+            return "trois"
+        if not self.alt and abs(y - y0) > PAS_HAUT and abs(y - y0) > 1.3 * abs(x - x0):
+            self.trois[2] = True
+            self.pc.vue_fenetres() if y < y0 else self.pc.bureau()
+        elif abs(x - x0) > PAS_FENETRE:
+            if not self.alt:
+                self.alt = True
+                self.pc.touche_alt(True)
+            sens = 1 if x > x0 else -1
+            self.pc.fenetre_suivante(sens)
+            self.trois[0] += sens * PAS_FENETRE
+        return "trois"
+
+    def _musique(self, p, t):
+        x = p[5][0]
+        self.balai = [q for q in self.balai if q[0] > t - 0.3] + [(t, x)]
+        bouge = x - self.balai[0][1]
+        if abs(bouge) > 0.2 and t - self.t_balai > 0.9:
+            self.t_balai, self.balai = t, [(t, x)]
+            self.pc.chanson(1 if bouge > 0 else -1)
+            return "son"
+        a = math.degrees(math.atan2((p[8][0] - p[5][0]) * self.ratio, p[5][1] - p[8][1]))
+        if self.angle is None or abs(bouge) > 0.06 or t - self.t_balai < 0.5:
+            self.angle = a
+            return "son"
+        d = (a - self.angle) * 0.5
+        self.angle += d
+        self.tours += d if abs(d) < 40 else 0
+        n = int(self.tours / PAS_VOLUME)
+        if n:
+            self.pc.volume(n)
+            self.tours -= n * PAS_VOLUME
+        return "son"
 
     def main(self, p, t):
         pose, pi, pm = self._pose(p)
@@ -264,17 +444,22 @@ class Gestes:
             if self.n < 3 and self.mode:
                 return self.mode
             self.mode = pose
+            self._lacher_alt()
             self.raz()
         if pose in TENUE:
             if self.tenu != pose:
                 self.tenu, self.t_tenu, self.fait = pose, t, False
             elif not self.fait and t - self.t_tenu >= TENUE[pose]:
                 self.fait = True
-                {"pouce": self.pc.dictee, "appel": self.pc.clavier}[pose]()
+                {"pouce": self.pc.dictee, "appel": self.pc.clavier, "rock": self.pc.lecture}[pose]()
             return pose
         self.tenu = ""
         if pose == "poing":
             return pose
+        if pose == "trois":
+            return self._trois_doigts(p, t)
+        if pose == "son":
+            return self._musique(p, t)
         if pose == "defile":
             y = (p[5][1] + p[9][1]) / 2
             if self.defile_y is not None:
@@ -285,34 +470,121 @@ class Gestes:
                     self.reste -= n
             self.defile_y = y
             return pose
-        # Curseur : base de l'index, qui ne bouge presque pas quand on pince.
-        x = self.fx((p[5][0] - MARGE) / (1 - 2 * MARGE), t)
-        y = self.fy((p[5][1] - MARGE) / (1 - 2 * MARGE), t)
-        x, y = self._viser(min(1, max(0, x)), min(1, max(0, y)), t)
+        # Curseur : milieu de la paume (4 points), qui ne bouge presque pas quand on pince et tremble moins qu'un seul.
+        cx, cy = sum(p[i][0] for i in (5, 9, 13, 17)) / 4, sum(p[i][1] for i in (5, 9, 13, 17)) / 4
+        x = self.fx((cx - MARGE) / (1 - 2 * MARGE), t)
+        y = self.fy((cy - MARGE) / (1 - 2 * MARGE), t)
+        mx, my = x, y
+        x, y = self._viser(x, y, t)
         if not self.pc.bouger(x, y):
             self.ancre = None
             self.relacher()
             return "souris"
-        if not self.gauche and not self.droit:
+        if self.fenetre:
+            if max(pi, pm) > PINCE_OFF + 0.05:
+                self.pc.lacher()
+                self.fenetre, self.libre = False, t + 0.3
+                self._lever_ancre()
+            return "fenetre"
+        if self.attente:                         # clic pas encore envoye : est-ce plutot une fenetre, ou un zoom ?
+            t0, delai = self.attente
+            trois = pi < PINCE_TROIS and pm < PINCE_TROIS and not self.autre
+            if trois and t - t0 >= TENIR_FENETRE:
+                self._prendre()
+            elif trois:
+                pass                             # on attend : relache vite, c'est un clic ; tenu, c'est une fenetre
+            elif pi > PINCE_OFF:
+                self.attente = None
+                self.pc.bouton(True)
+                self.pc.bouton(False)
+                self._fin_clic(t)
+            elif t - t0 >= delai:
+                self.attente, self.gauche = None, True
+                self.pc.bouton(True)
+        elif not self.gauche and not self.droit:
             # Un autre doigt doit rester leve : sinon c'est un poing qui se ferme, pas un clic.
-            if not self.autres:
+            if not self.autres or t < self.libre:
                 pass
             elif pi < PINCE_ON and pi <= pm:
+                self._ancrer(x, y, t, mx, my)
+                delai = 0.2 if self.autre else 0.1 if pm < PINCE_OFF else 0
+                if delai:
+                    self.attente = (t, delai)
+                    return "clic"
                 self.gauche = True
-                self._ancrer(x, y, t)
                 self.pc.bouton(True)
             elif pm < PINCE_ON:
                 self.droit = True
-                self._ancrer(x, y, t)
+                self._ancrer(x, y, t, mx, my)
         elif self.gauche and pi > PINCE_OFF:
             self.relacher()
-            if self.ancre:
-                self.dernier_clic = (t, *self.ancre[:2])
-            self._lever_ancre()
+            self._fin_clic(t)
+        elif self.droit and pi < PINCE_TROIS and pm < PINCE_TROIS and not self.autre:
+            self.droit, self.attente = False, (t, 0.1)
         elif self.droit and pm > PINCE_OFF:
             self.droit, self.t_droit = False, t
             self._lever_ancre()
-        return "clic" if self.gauche else "clic droit" if self.droit else pose
+        return "fenetre" if self.fenetre else "clic" if self.gauche or self.attente else "clic droit" if self.droit else pose
+
+    def _prendre(self):
+        self.attente, self.droit = None, False
+        self.fenetre = bool(self.pc.prendre())
+
+    def _fin_clic(self, t):
+        if self.ancre:
+            self.dernier_clic = (t, *self.ancre[:2])
+        self._lever_ancre()
+
+
+class Lisse:
+    """Entre deux images de la webcam (30 par seconde), le curseur glisse au lieu de sauter. La vraie souris garde la priorite."""
+
+    def __init__(self, lire, ecrire, suivre=lambda x, y: None):
+        self.lire, self.ecrire, self.suivre = lire, ecrire, suivre
+        self.verrou = threading.RLock()
+        self.actuel = self.cible = self.dernier = None
+        self.pause, self.t = 0.0, 0.0
+        self.passes = []             # derniers points envoyes : Windows peut avoir un petit retard
+
+    def _poser(self, x, y):
+        self.actuel = (x, y)
+        px = (round(x), round(y))
+        if px != self.dernier:
+            self.ecrire(*px)
+            self.dernier = px
+            self.passes = [*self.passes[-4:], px]
+            self.suivre(*px)
+
+    def viser(self, x, y, t):
+        with self.verrou:
+            if t < self.pause:
+                return False
+            self.cible = (x, y)
+            if self.actuel is None or t - self.t > 0.3:   # la main vient d'arriver
+                self.dernier = self.lire()
+                self.passes = [self.dernier]
+                self._poser(x, y)
+            self.t = t
+            return True
+
+    def pas(self, dt, t):
+        with self.verrou:
+            ici = self.lire()
+            marge = 12 if t >= self.pause else 2
+            if self.passes and all(max(abs(ici[0] - a), abs(ici[1] - b)) > marge for a, b in self.passes):
+                self.pause, self.cible, self.actuel, self.dernier = t + 1.5, None, None, ici   # la vraie souris a bouge
+                self.passes = [ici]
+                return
+            if self.cible and self.actuel:
+                k = 1 - math.exp(-dt / 0.016)
+                (ax, ay), (cx, cy) = self.actuel, self.cible
+                self._poser(cx, cy) if abs(cx - ax) + abs(cy - ay) < 0.8 else self._poser(ax + (cx - ax) * k, ay + (cy - ay) * k)
+
+    def arriver(self):
+        """Avant un clic : le curseur doit etre exactement au bon endroit."""
+        with self.verrou:
+            if self.cible:
+                self._poser(*self.cible)
 
 
 class Windows:
@@ -332,7 +604,30 @@ class Windows:
         self.u.keybd_event.argtypes = [wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t]
         self.u.keybd_event.restype = None
         self.l, self.h = self.u.GetSystemMetrics(0), self.u.GetSystemMetrics(1)
-        self.dernier, self.pause = None, 0.0
+        H, I, U, B = wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.BOOL
+        for nom, args, retour in (("WindowFromPoint", [wintypes.POINT], H), ("GetAncestor", [H, U], H), ("IsZoomed", [H], B), ("ShowWindow", [H, I], B),
+                                  ("GetWindowRect", [H, ctypes.POINTER(wintypes.RECT)], B), ("SetForegroundWindow", [H], B),
+                                  ("SetWindowPos", [H, H, I, I, I, I, U], B), ("GetClassNameW", [H, wintypes.LPWSTR, I], I)):
+            f = getattr(self.u, nom)
+            f.argtypes, f.restype = args, retour
+        self.RECT, self.tient = wintypes.RECT, None
+        self.lisse = Lisse(self.position, self._ecrire, self._trainer)
+        threading.Thread(target=self._glisser, daemon=True).start()
+
+    def _glisser(self):
+        avant = time.time()
+        while True:
+            time.sleep(0.007)
+            t = time.time()
+            try:
+                self.lisse.pas(min(0.05, t - avant), t)
+            except Exception as exc:
+                print(f"Curseur : {exc}", flush=True)
+                time.sleep(1)
+            avant = t
+
+    def _ecrire(self, x, y):
+        self.u.mouse_event(0x8001, round(x * 65535 / max(1, self.l - 1)), round(y * 65535 / max(1, self.h - 1)), 0, 0)
 
     def position(self):
         pt = self.POINT()
@@ -341,18 +636,86 @@ class Windows:
 
     def bouger(self, x, y):
         """False si la vraie souris vient de bouger : elle garde la priorite 1,5 s."""
-        px, py = self.position()
-        if self.dernier and max(abs(px - self.dernier[0]), abs(py - self.dernier[1])) > 12:
-            self.pause = time.time() + 1.5
-        if time.time() < self.pause:
-            self.dernier = (px, py)
-            return False
-        self.u.mouse_event(0x8001, round(x * 65535), round(y * 65535), 0, 0)
-        self.dernier = (round(x * (self.l - 1)), round(y * (self.h - 1)))
-        return True
+        return self.lisse.viser(x * (self.l - 1), y * (self.h - 1), time.time())
 
     def bouton(self, bas):
+        self.lisse.arriver()
         self.u.mouse_event(0x0002 if bas else 0x0004, 0, 0, 0, 0)
+
+    # --- fenetres
+    def prendre(self):
+        """Attrape la fenetre sous le curseur (jamais le bureau ni la barre des taches)."""
+        import ctypes
+
+        self.lisse.arriver()
+        x, y = self.position()
+        f = self.u.GetAncestor(self.u.WindowFromPoint(self.POINT(x, y)), 2)
+        classe = ctypes.create_unicode_buffer(100)
+        if not f or not self.u.GetClassNameW(f, classe, 100) or classe.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
+            return False
+        r = self.RECT()
+        self.u.GetWindowRect(f, self.byref(r))
+        part = (x - r.left) / max(1, r.right - r.left)
+        if self.u.IsZoomed(f):                   # plein ecran : elle reprend sa taille, sous la main
+            self.u.ShowWindow(f, 9)
+            self.u.GetWindowRect(f, self.byref(r))
+            self.tient = (f, round((r.right - r.left) * part), 15)
+        else:
+            self.tient = (f, x - r.left, y - r.top)
+        self.u.SetForegroundWindow(f)
+        self._trainer(x, y)
+        return True
+
+    def _trainer(self, x, y):
+        if tient := self.tient:
+            f, ox, oy = tient
+            self.u.SetWindowPos(f, None, x - ox, y - oy, 0, 0, 0x0001 | 0x0004 | 0x0010 | 0x4000)
+
+    def lacher(self):
+        if not self.tient:
+            return
+        self.lisse.arriver()
+        (f, _, _), self.tient = self.tient, None
+        x, y = self.position()
+        if y <= self.h * 0.01:
+            self.u.ShowWindow(f, 3)              # en haut : plein ecran
+        elif x <= self.l * 0.01 or x >= self.l * 0.99:
+            z = self.RECT()
+            self.u.SystemParametersInfoW(0x0030, 0, self.byref(z), 0)   # l'ecran sans la barre des taches
+            moitie = (z.right - z.left) // 2
+            self.u.SetWindowPos(f, None, z.left if x < self.l / 2 else z.left + moitie, z.top, moitie, z.bottom - z.top, 0x0004 | 0x0010)
+
+    def touche_alt(self, bas):
+        self.u.keybd_event(0x12, 0, 0 if bas else 2, 0)
+
+    def fenetre_suivante(self, sens):
+        self.touches(0x09) if sens > 0 else self.touches(0x10, 0x09)   # Alt est deja enfoncee
+
+    def vue_fenetres(self):
+        self.touches(0x5B, 0x09)          # Win + Tab
+
+    def bureau(self):
+        self.touches(0x5B, 0x44)          # Win + D
+
+    def zoom(self, n):
+        self.u.keybd_event(0x11, 0, 0, 0)
+        self.defiler(120 * n)
+        self.u.keybd_event(0x11, 0, 2, 0)
+
+    # --- musique
+    def _media(self, code, n=1):
+        for _ in range(n):
+            self.u.keybd_event(code, 0, 1, 0)
+            self.u.keybd_event(code, 0, 3, 0)
+
+    def volume(self, n):
+        self._media(0xAF if n > 0 else 0xAE, min(5, abs(n)))
+
+    def chanson(self, sens):
+        self._media(0xB0 if sens > 0 else 0xB1)
+
+    def lecture(self):
+        self._media(0xB3)
 
     def clic_droit(self):
         self.u.mouse_event(0x0008, 0, 0, 0, 0)
@@ -406,7 +769,7 @@ class Windows:
 
 
 NOMS = {"main": "CURSEUR", "clic": "CLIC", "clic droit": "CLIC DROIT", "defile": "DEFILER", "poing": "PAUSE",
-        "pouce": "DICTEE (tenir)", "appel": "CLAVIER (tenir)", "veille": "VEILLE", "veille2": "VEILLE: 2 CLAPS", "souris": "SOURIS PRIORITAIRE", "": "MONTRE TA MAIN"}
+        "pouce": "DICTEE (tenir)", "appel": "CLAVIER (tenir)", "veille": "VEILLE", "veille2": "VEILLE: 2 CLAPS", "souris": "SOURIS PRIORITAIRE", "fenetre": "FENETRE", "trois": "CHANGER DE FENETRE", "son": "MUSIQUE", "rock": "LECTURE / PAUSE", "zoom": "ZOOM", "": "MONTRE TA MAIN"}
 
 
 def seul():
@@ -495,7 +858,7 @@ def lancer():
     fichier, relance = os.path.abspath(__file__), False
     date, prochain = os.path.getmtime(fichier), time.time() + 3
     try:
-        with mp.solutions.hands.Hands(max_num_hands=1, model_complexity=0, min_detection_confidence=0.7,
+        with mp.solutions.hands.Hands(max_num_hands=2, model_complexity=0, min_detection_confidence=0.7,
                                       min_tracking_confidence=0.6) as detecteur:
             while True:
                 ok, image = cam.read()
@@ -521,15 +884,11 @@ def lancer():
                 image = cv2.flip(image, 1)   # comme un miroir
                 h, l = image.shape[:2]
                 r = detecteur.process(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
-                etat = ""
-                if r.multi_hand_landmarks:
-                    m = r.multi_hand_landmarks[0]
-                    gestes.ratio = l / h
-                    pts = [(q.x, q.y) for q in m.landmark]
-                    etat = gestes.main(pts, time.time())
+                gestes.ratio = l / h
+                vues = r.multi_hand_landmarks or []
+                etat = gestes.mains([[(q.x, q.y) for q in m.landmark] for m in vues], time.time())
+                for m in vues:
                     dessin.draw_landmarks(image, m, mp.solutions.hands.HAND_CONNECTIONS)
-                else:
-                    gestes.perdue(time.time())
                 cv2.rectangle(image, (int(l * MARGE), int(h * MARGE)), (int(l * (1 - MARGE)), int(h * (1 - MARGE))), (255, 216, 63), 1)
                 cv2.rectangle(image, (0, 0), (l, 44), (15, 7, 3), -1)
                 if etat and time.time() - gestes.t_attrape < ATTRAPE_DEUX:
@@ -542,6 +901,11 @@ def lancer():
                 cv2.putText(image, NOMS.get(etat, etat), (12, 32), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 216, 63), 2)
                 if gestes.clac and time.time() - gestes.clac.quand < 0.6:
                     cv2.putText(image, "CLAC", (l - 110, 32), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
+                if gestes.clac:              # barre du micro : elle doit bouger quand on tape des mains
+                    muet = gestes.clac.muet(time.time())
+                    cv2.rectangle(image, (l - 22, h - 12 - int(min(1, gestes.clac.niveau * 4) ** 0.5 * (h - 80))), (l - 10, h - 12), (120, 255, 120), -1)
+                    if muet:
+                        cv2.putText(image, "MICRO MUET", (12, h - 14), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (60, 60, 255), 2)
                 cv2.imshow(titre, image)
                 if cv2.waitKey(1) & 0xFF in (ord("q"), ord("Q"), 27) or cv2.getWindowProperty(titre, cv2.WND_PROP_VISIBLE) < 1:
                     break
