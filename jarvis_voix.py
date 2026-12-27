@@ -73,8 +73,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2026.12.26.8"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
-NOUVEAUTES = "Sur le cell aussi : dis « Jarvis ? » sans toucher l'écran (à allumer dans Réglages)."
+VERSION = "2026.12.27.1"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Notifications réparées, « Jarvis » appris avec ta voix, sauvegardes, statistiques de trading et alertes de prix."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -1456,6 +1456,162 @@ def or_parle(d: dict) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Alertes de prix : « Avertis-moi si l'or touche 3 700 »
+# ---------------------------------------------------------------------------
+
+ALERTES_OR = HOME / "alertes_or.json"
+Q_ALERTE = re.compile(r"\b(?:avertis|previens|alerte|avise|notifie|dis)[- ]?(?:moi|le[- ]moi)?\b.*\b(?:l.or|or|xau\w*|gold)\b")
+Q_ALERTES_LISTE = re.compile(r"\bmes alertes(?! meteo)\b|\balertes? (?:de prix|(?:sur |de )?l.or|d.or)\b")
+
+
+async def ajouter_alerte(prix: float, sens: str = "") -> str:
+    if not 100 <= prix <= 100000:
+        raise ValueError("prix")
+    d = await asyncio.to_thread(prix_or)
+    reel = "haut" if prix > d["prix"] else "bas"
+    if prix == d["prix"] or (sens and sens != reel):
+        return f"L'or est déjà à {_fr(d['prix'])} dollars US. Donne-moi un prix plus {'haut' if sens == 'haut' else 'bas'}."
+    l = [a for a in _load(ALERTES_OR, []) if a["prix"] != prix]
+    if len(l) >= 20:
+        return "Tu as déjà 20 alertes. Enlèves-en une d'abord."
+    l.append({"id": max([a["id"] for a in l], default=0) + 1, "prix": prix, "sens": reel, "t": time.time()})
+    _save(ALERTES_OR, l)
+    return f"D'accord. Je t'avertis quand l'or {'monte' if reel == 'haut' else 'descend'} à {_fr(prix)} dollars US. Il est à {_fr(d['prix'])}."
+
+
+def alertes_touchees(d: dict) -> list[dict]:
+    """Alertes atteintes (enlevées de la liste : chacune sonne une seule fois). Rien si le prix est vieux."""
+    if d.get("vieux"):
+        return []
+    l = _load(ALERTES_OR, [])
+    ok = [a for a in l if (d["prix"] >= a["prix"] if a["sens"] == "haut" else d["prix"] <= a["prix"])]
+    if ok:
+        _save(ALERTES_OR, [a for a in l if a not in ok])
+    return ok
+
+
+async def gerer_alertes(q: str) -> str | None:
+    a = _sans_accents(q).replace("’", "'")
+    if "meteo" in a:
+        return None
+    nb = re.search(_NB, re.sub(r"\b\d+\s*(?:%|pour ?cent)", "", a))
+    if Q_ALERTES_LISTE.search(a) and re.search(r"\b(?:annule|efface|enleve|supprime|retire|arrete)\b", a):
+        l = _load(ALERTES_OR, [])
+        garde = [x for x in l if nb and x["prix"] != _nombre(nb.group())]
+        if len(garde) == len(l):
+            return "Je n'ai pas trouvé cette alerte."
+        _save(ALERTES_OR, garde)
+        return "C'est enlevé."
+    if nb and (Q_ALERTE.search(a) or (Q_ALERTES_LISTE.search(a) and re.search(r"\b(?:mets|cree|ajoute|fais)\b", a))):
+        sens = "haut" if re.search(r"\b(?:depasse|monte|au[- ]dessus|plus de|grimpe)", a) else "bas" if re.search(
+            r"\b(?:descend|baisse|tombe|sous|en bas|en dessous|moins de)", a) else ""
+        try:
+            return await ajouter_alerte(_nombre(nb.group()), sens)
+        except ValueError:
+            return "Ce prix ne ressemble pas au prix de l'or. Dis par exemple : avertis-moi si l'or touche 3 700."
+        except Exception:  # noqa: BLE001
+            return "Je n'ai pas pu lire le prix de l'or. Réessaie dans une minute."
+    if Q_ALERTES_LISTE.search(a) and not nb:
+        l = _load(ALERTES_OR, [])
+        return "Je t'avertis si l'or " + ", ou s'il ".join(f"{'monte' if x['sens'] == 'haut' else 'descend'} à {_fr(x['prix'])}" for x in l) + "." if l \
+            else "Tu n'as aucune alerte de prix. Dis par exemple : avertis-moi si l'or touche 3 700."
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Sauvegardes : chaque nuit, un petit fichier zip dans Documents (sans mots de passe ni clés)
+# ---------------------------------------------------------------------------
+
+SAUVEGARDES, ETAT_SAUVE = HOME / "sauvegardes", HOME / "sauvegarde.json"
+A_SAUVER = ("assistant.json", "rappels.json", "memoire.json", "listes.json", "trades.json", "lecons.json", "cours_trading.json",
+            "notifications.json", "alertes_or.json")
+_SECRET = re.compile(r"pass|token|cle|secret|ics|key", re.I)
+
+
+def nom_sauvegarde() -> str:
+    return f"Jarvis-{datetime.now():%Y-%m-%d}.zip"
+
+
+def contenu_sauvegarde() -> bytes:
+    import zipfile
+
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+        for nom in A_SAUVER:
+            d = _load(HOME / nom, None)
+            if d is None:
+                continue
+            if nom == "assistant.json":
+                d = {k: v for k, v in d.items() if not _SECRET.search(k)}
+            z.writestr(nom, json.dumps(d, indent=2, ensure_ascii=False))
+    return b.getvalue()
+
+
+def liste_sauvegardes() -> list[Path]:
+    return sorted(SAUVEGARDES.glob("Jarvis-*.zip"), key=lambda f: f.stat().st_mtime, reverse=True) if SAUVEGARDES.is_dir() else []
+
+
+def _documents_windows() -> Path | None:
+    """Le vrai dossier Documents de Windows (il peut être dans OneDrive), vu d'Ubuntu."""
+    if not shutil.which("powershell.exe") or not shutil.which("wslpath"):
+        return None
+    r = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                        "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([Environment]::GetFolderPath('MyDocuments')))"],
+                       capture_output=True, text=True, errors="replace", timeout=40, stdin=subprocess.DEVNULL,
+                       cwd="/mnt/c" if os.path.isdir("/mnt/c") else None)
+    win = base64.b64decode(r.stdout.strip()).decode()
+    chemin = subprocess.run(["wslpath", "-u", win], capture_output=True, text=True, timeout=10).stdout.strip()
+    return Path(chemin) if win and chemin and os.path.isdir(chemin) else None
+
+
+def sauvegarder(nom: str = "") -> None:
+    SAUVEGARDES.mkdir(exist_ok=True)
+    nom, data = nom or nom_sauvegarde(), contenu_sauvegarde()
+    (SAUVEGARDES / nom).write_bytes(data)
+    for vieux in liste_sauvegardes()[14:]:
+        vieux.unlink(missing_ok=True)
+    info = {"windows": "", "nuage": False, "souci": ""}
+    try:
+        if doc := _documents_windows():
+            d = doc / "Sauvegardes Jarvis"
+            d.mkdir(exist_ok=True)
+            (d / nom).write_bytes(data)
+            for vieux in sorted((f for f in d.glob("Jarvis-*.zip") if re.fullmatch(r"Jarvis-\d{4}-\d\d-\d\d\.zip", f.name)), reverse=True)[14:]:
+                vieux.unlink(missing_ok=True)
+            info.update(windows="Documents, dossier « Sauvegardes Jarvis »", nuage="onedrive" in str(doc).lower())
+    except Exception as exc:  # noqa: BLE001
+        info["souci"] = "La copie dans Documents n'a pas marché."
+        print(f"Sauvegarde dans Documents : {exc}", flush=True)
+    _save(ETAT_SAUVE, info)
+
+
+def restaurer(data: bytes) -> str:
+    """Remet une sauvegarde. Les mots de passe actuels restent en place ; l'état d'avant est gardé."""
+    import zipfile
+
+    if len(data) > 10_000_000:
+        raise ValueError("fichier trop gros")
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            infos = [i for i in z.infolist() if i.filename in A_SAUVER]
+            if not infos or any(i.file_size > 20_000_000 for i in infos):
+                raise ValueError("ce n'est pas une sauvegarde de Jarvis")
+            contenu = {i.filename: json.loads(z.read(i)) for i in infos}
+    except (zipfile.BadZipFile, UnicodeDecodeError, json.JSONDecodeError):
+        raise ValueError("ce n'est pas une sauvegarde de Jarvis") from None
+    if any(type(v) is not (dict if n == "assistant.json" else type(_load(HOME / n, v))) for n, v in contenu.items()):
+        raise ValueError("cette sauvegarde est abîmée")
+    sauvegarder(f"Jarvis-avant-restauration-{datetime.now():%Y-%m-%d-%Hh%M}.zip")
+    for nom, d in contenu.items():
+        if nom == "assistant.json":
+            d = {**load_settings(), **{k: v for k, v in d.items() if not _SECRET.search(k)}}
+            save_settings(d)
+        else:
+            _save(HOME / nom, d)
+    return "C'est restauré. L'état d'avant est gardé aussi, au cas où."
+
+
+# ---------------------------------------------------------------------------
 # Journal de trading : note les trades dictés et calcule les résultats (aucun ordre n'est passé)
 # ---------------------------------------------------------------------------
 
@@ -1490,10 +1646,14 @@ def resultat_trade(t: dict) -> dict:
     return {**t, "points": pts, "montant": round(pts * onces, 2) if onces else None}
 
 
-def nouveau_trade(instrument: str, sens: str, entree: float, sortie: float | None, taille: float | None = None, unite: str = "") -> dict:
+def nouveau_trade(instrument: str, sens: str, entree: float, sortie: float | None, taille: float | None = None, unite: str = "", heure: str = "") -> dict:
     now, data = datetime.now().astimezone().isoformat(timespec="seconds"), _load(TRADES, [])
     t = {"id": max([x["id"] for x in data], default=0) + 1, "instrument": instrument, "sens": sens, "entree": entree,
          "sortie": sortie, "taille": taille, "unite": unite, "ouvert": now, "ferme": now if sortie is not None else None}
+    if m := re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", heure or ""):   # heure d'entrée donnée dans l'appli
+        ici = datetime.now().astimezone()
+        o = ici.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
+        t.update(ouvert=(o if o <= ici else o - timedelta(days=1)).isoformat(timespec="seconds"), heure_sure=True)
     data.append(t)
     _save(TRADES, data)
     return resultat_trade(t)
@@ -1522,6 +1682,98 @@ def bilan_trades(periode: str = "semaine") -> dict:
     return {"periode": periode, "nb": len(finis), "gagnants": sum(t["points"] > 0 for t in finis), "points": points,
             "montant": round(sum(t["montant"] for t in avec), 2) if avec else None, "sans_taille": len(finis) - len(avec),
             "trades": finis[::-1], "ouverts": [t for t in tous if not t["ferme"]][::-1]}
+
+
+Q_STATS = re.compile(r"\b(?:analyse|statistiques?|stats)\b.*\b(?:trad\w+|journal)\b|\bmes erreurs\b.*\b(?:trad\w+|reviennent)\b"
+                     r"|\bmeilleur moment\b.*\btrad\w+")
+MOMENTS = (("Nuit (0 h à 6 h)", 0, 6), ("Matin (6 h à 12 h)", 6, 12), ("Après-midi (12 h à 18 h)", 12, 18), ("Soir (18 h à minuit)", 18, 24))
+
+
+def stats_trades() -> dict:
+    """Ce que le journal montre : gains cumulés, moments de la journée, habitudes qui coûtent cher. Des faits, pas des conseils."""
+    finis = sorted((resultat_trade(t) for t in _load(TRADES, []) if t.get("sortie") is not None and t.get("ferme")), key=lambda t: t["ferme"])
+    argent = bool(finis) and all(t["montant"] is not None for t in finis)
+    exclus = 0
+    if finis and not argent:   # sans la taille, on compare en points, et seulement pour un même marché
+        noms = [t["instrument"] for t in finis]
+        marche = max(set(noms), key=noms.count)
+        exclus, finis = len(finis), [t for t in finis if t["instrument"] == marche]
+        exclus -= len(finis)
+    for t in finis:
+        t["v"] = t["montant"] if argent else t["points"]
+        t["o"], t["f"] = datetime.fromisoformat(t["ouvert"]), datetime.fromisoformat(t["ferme"])
+        t["sure"] = bool(t.get("heure_sure")) or t["f"] - t["o"] >= timedelta(minutes=1)   # noté en deux temps : l'heure est vraie
+    n = len(finis)
+    r: dict = {"nb": n, "unite": "$" if argent else "points", "exclus": exclus, "cumul": [], "moments": [], "jours": [], "erreurs": [], "meilleur": ""}
+    if not n:
+        return r
+    c, haut, creux = 0.0, 0.0, 0.0
+    for t in finis:
+        c += t["v"]
+        haut = max(haut, c)
+        creux = max(creux, haut - c)
+        r["cumul"].append({"t": t["ferme"], "v": round(c, 2)})
+    gains, pertes = [t["v"] for t in finis if t["v"] > 0], [-t["v"] for t in finis if t["v"] < 0]
+    moy = lambda l: sum(l) / len(l) if l else 0.0  # noqa: E731
+    r.update(total=round(c, 2), taux=round(100 * len(gains) / n), gain_moyen=round(moy(gains), 2), perte_moyenne=round(moy(pertes), 2),
+             moyenne=round(c / n, 2), creux=round(creux, 2))
+    surs = [t for t in finis if t["sure"]]
+    r["sans_heure"] = n - len(surs)
+
+    def groupe(nom, l):
+        return {"nom": nom, "nb": len(l), "total": round(sum(t["v"] for t in l), 2), "taux": round(100 * sum(t["v"] > 0 for t in l) / len(l))}
+
+    r["moments"] = [groupe(nom, l) for nom, a, b in MOMENTS if (l := [t for t in surs if a <= t["o"].hour < b])]
+    r["jours"] = [groupe(JOURS[j].capitalize(), l) for j in range(7) if (l := [t for t in surs if t["o"].weekday() == j])]
+    bons = [m for m in r["moments"] if m["nb"] >= 5 and m["total"] > 0]
+    if bons:
+        r["meilleur"] = max(bons, key=lambda m: m["total"] / m["nb"])["nom"]
+    u = (lambda x: f"{_fr(abs(x), 0)} $ US") if argent else (lambda x: f"{_fr(abs(x))} points")
+    e = r["erreurs"]
+    if len(gains) >= 3 and len(pertes) >= 3 and moy(pertes) > 1.3 * moy(gains):
+        e.append(f"Tes pertes sont plus grosses que tes gains : {u(moy(pertes))} en moyenne contre {u(moy(gains))}.")
+    vite = [t for t in surs if any(0 <= (t["o"] - p["f"]).total_seconds() <= 1800 for p in finis if p is not t and p["v"] < 0)]
+    if len(vite) >= 2:
+        tot = sum(t["v"] for t in vite)
+        e.append(f"{len(vite)} fois, tu es entré moins de 30 minutes après une perte. Résultat de ces trades : {'+' if tot > 0 else '−'}{u(tot)}.")
+    grossi = [t for p, t in zip(finis, finis[1:]) if p["v"] < 0 and p.get("taille") and t.get("taille") and p.get("unite") == t.get("unite") and t["taille"] >= 1.5 * p["taille"]]
+    if len(grossi) >= 2:
+        tot = sum(t["v"] for t in grossi)
+        e.append(f"{len(grossi)} fois, tu as grossi ta taille juste après une perte. Résultat : {'+' if tot > 0 else '−'}{u(tot)}.")
+    duree = lambda l: moy([(t["f"] - t["o"]).total_seconds() / 60 for t in l])  # noqa: E731
+    deux = [t for t in surs if t["f"] - t["o"] >= timedelta(minutes=1)]
+    dg, dp = [t for t in deux if t["v"] > 0], [t for t in deux if t["v"] < 0]
+    if len(dg) >= 3 and len(dp) >= 3 and duree(dp) > 1.5 * duree(dg):
+        e.append(f"Tu gardes tes trades perdants plus longtemps : {_duree_dite(duree(dp))} en moyenne, contre {_duree_dite(duree(dg))} pour les gagnants.")
+    par_jour: dict = {}
+    for t in finis:
+        par_jour.setdefault(t["f"].date(), []).append(t["v"])
+    gros = [sum(l) for l in par_jour.values() if len(l) >= 5]
+    if len(gros) >= 2 and sum(gros) < 0:
+        e.append(f"Les {len(gros)} jours où tu as fait 5 trades ou plus se terminent au total à −{u(sum(gros))}.")
+    for sens, nom in (("achat", "achats"), ("vente", "ventes")):
+        l = [t["v"] for t in finis if t["sens"] == sens]
+        if len(l) >= 5 and sum(l) < 0 < c - sum(l):
+            e.append(f"Tes {nom} te font perdre ({u(sum(l))}), alors que l'autre sens est gagnant.")
+    return r
+
+
+def _duree_dite(minutes: float) -> str:
+    return f"{round(minutes)} min" if minutes < 90 else f"{_fr(minutes / 60, 1)} h" if minutes < 2880 else f"{round(minutes / 1440)} jours"
+
+
+def stats_dites(r: dict) -> str:
+    if r["nb"] < 5:
+        return (f"Tu as {r['nb']} trade{'s' if r['nb'] > 1 else ''} terminé{'s' if r['nb'] > 1 else ''} dans ton journal. "
+                "Il m'en faut au moins 5 pour commencer à voir quelque chose, et plusieurs dizaines pour que ça veuille vraiment dire quelque chose.")
+    u = "dollars US" if r["unite"] == "$" else "points"
+    out = [f"Sur {r['nb']} trades, tu en gagnes {r['taux']} %. Total : {_fr(r['total'], 0)} {u}."]
+    if r["meilleur"]:
+        out.append(f"Ton meilleur moment : {r['meilleur'].split(' (')[0].lower()}.")
+    out += r["erreurs"][:2] or ["Je ne vois pas d'erreur qui revient."]
+    if r["nb"] < 30:
+        out.append("C'est encore peu de trades : prends ça comme un indice, pas une preuve.")
+    return " ".join(out)
 
 
 def _trade_dit(t: dict) -> str:
@@ -3478,6 +3730,17 @@ def chiffrer_push(message: bytes, p256dh: str, auth: str) -> bytes:
     return sel + (4096).to_bytes(4, "big") + bytes([len(mien)]) + mien + AESGCM(cle).encrypt(nonce, message + b"\x02", None)
 
 
+_push_info: dict = {"erreur": "", "envoye": 0, "recu": 0, "decalage": 0.0}
+
+
+def _erreur_push(code: int, texte: str) -> str:
+    if "VapidPkHashMismatch" in texte:
+        return "l'abonnement date d'une ancienne clé"
+    if code in (404, 410):
+        return "l'iPhone a annulé l'abonnement"
+    return f"Apple a refusé ({code} {re.sub(r'[^A-Za-z0-9 ]', ' ', texte)[:60].strip()})"
+
+
 def _signature_push(hote: str) -> str:
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -3485,7 +3748,7 @@ def _signature_push(hote: str) -> str:
 
     d = _cles_push()
     texte = _b64(b'{"typ":"JWT","alg":"ES256"}') + "." + _b64(json.dumps(
-        {"aud": f"https://{hote}", "exp": int(time.time()) + 12 * 3600, "sub": "https://github.com/felixcarrier234/Jarvis-"}).encode())
+        {"aud": f"https://{hote}", "exp": int(time.time() + _push_info["decalage"]) + 12 * 3600, "sub": "https://github.com/felixcarrier234/Jarvis-"}).encode())
     cle = ec.derive_private_key(int.from_bytes(_unb64(d["prive"]), "big"), ec.SECP256R1())
     r, v = decode_dss_signature(cle.sign(texte.encode(), ec.ECDSA(hashes.SHA256())))
     return f"vapid t={texte}.{_b64(r.to_bytes(32, 'big') + v.to_bytes(32, 'big'))}, k={d['public']}"
@@ -3503,28 +3766,44 @@ def abonnement_valide(a) -> bool:
 
 
 def pousser(titre: str, texte: str, vue: str = "messages") -> int:
-    """Envoie la notification à chaque téléphone abonné. Retourne combien l'ont acceptée."""
+    """Envoie la notification à chaque téléphone abonné. Retourne combien ont été acceptées."""
+    from email.utils import parsedate_to_datetime
     from urllib.parse import urlparse
 
     d, recus, morts, erreur = _load(PUSH, {}), 0, [], ""
+    ident = int(time.time() * 1000)
+    _push_info["envoye"] = ident
     for a in d.get("abonnes", []):
         try:
-            corps = chiffrer_push(json.dumps({"titre": titre, "texte": texte[:900], "vue": vue}, ensure_ascii=False).encode(), **a["keys"])
-            r = httpx.post(a["endpoint"], content=corps, timeout=20, headers={
-                "Authorization": _signature_push(urlparse(a["endpoint"]).hostname), "Content-Encoding": "aes128gcm",
-                "Content-Type": "application/octet-stream", "TTL": "43200", "Urgency": "high"})
-            if r.status_code in (404, 410):
-                morts.append(a["endpoint"])
-            elif r.status_code >= 400:
-                erreur = f"{r.status_code} {r.text[:120]}"
-            else:
+            for essai in range(3):
+                corps = chiffrer_push(json.dumps({"titre": titre, "texte": texte[:900], "vue": vue, "id": ident}, ensure_ascii=False).encode(), **a["keys"])
+                r = httpx.post(a["endpoint"], content=corps, timeout=20, headers={
+                    "Authorization": _signature_push(urlparse(a["endpoint"]).hostname), "Content-Encoding": "aes128gcm",
+                    "Content-Type": "application/octet-stream", "TTL": "43200", "Urgency": "high"})
+                if r.status_code == 403 and essai == 0 and r.headers.get("date"):
+                    # Après une veille, l'horloge d'Ubuntu peut être en retard : la signature a alors l'air expirée.
+                    ecart = parsedate_to_datetime(r.headers["date"]).timestamp() - time.time()
+                    if abs(ecart - _push_info["decalage"]) > 120:
+                        _push_info["decalage"] = ecart
+                        continue
+                if r.status_code in (429, 500, 502, 503) and essai < 2:
+                    time.sleep(2 + 3 * essai)
+                    continue
+                break
+            if r.status_code < 400:
                 recus += 1
+            else:
+                erreur = _erreur_push(r.status_code, r.text)
+                if r.status_code in (404, 410) or "VapidPkHashMismatch" in r.text:
+                    morts.append(a["endpoint"])
         except Exception as exc:  # noqa: BLE001
-            erreur = str(exc)[:150]
+            erreur = f"le PC n'a pas pu joindre Apple ({type(exc).__name__})"
+            print(f"Notification : {exc}", flush=True)
     if morts:
         d = _load(PUSH, {})
         d["abonnes"] = [a for a in d.get("abonnes", []) if a["endpoint"] not in morts]
         _save(PUSH, d)
+    _push_info["erreur"] = "" if recus else erreur
     if erreur:
         print(f"Notification : {erreur}", flush=True)
     return recus
@@ -3659,7 +3938,8 @@ SW_JS = """self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 const adresse = vue => '/auto' + self.location.search + '#' + vue;
 self.addEventListener('push', e => { let d = {}; try { d = e.data.json(); } catch (x) {}
-  e.waitUntil(self.registration.showNotification(d.titre || 'Jarvis', { body: d.texte || '', icon: '/icone.png' + self.location.search, data: d.vue || 'messages' })); });
+  const recu = fetch('/notifs' + self.location.search, { method: 'POST', headers: { 'X-Jarvis': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'recu', id: d.id || 0 }) }).catch(() => {});
+  e.waitUntil(Promise.all([self.registration.showNotification(d.titre || 'Jarvis', { body: d.texte || '', icon: '/icone.png' + self.location.search, data: d.vue || 'messages' }), recu])); });
 self.addEventListener('notificationclick', e => { e.notification.close(); const vue = e.notification.data;
   e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(l => { const f = l.find(c => c.url.includes('/auto'));
     if (f) { f.postMessage({ vue }); return f.focus(); } return self.clients.openWindow(adresse(vue)); })); });
@@ -4051,6 +4331,10 @@ async def intention(question: str) -> str | None:
         return await creer_brouillon(m, ecrire=True)
     if (m := REPONDRE_SEUL.match(question)) and not re.search(r"\b(question|moi|ça|ca|cela|ceci)\b", m.group("qui") or "", re.I):
         return await demander_reponse((m.group("qui") or "").strip() or None)
+    if (r := await gerer_alertes(question)) is not None:
+        return r
+    if Q_STATS.search(_sans_accents(question).replace("’", "'")):
+        return stats_dites(stats_trades())
     if (r := gerer_trades(question)) is not None:
         return r
     if Q_CONSEILS.search(_sans_accents(question).replace("’", "'")):
@@ -4448,7 +4732,7 @@ async def watcher(app) -> None:
     seen_uid = 0
     last_morning = None
     last_mail_check = 0.0
-    last_nhl_check = last_or = 0.0
+    last_nhl_check = last_or = essai_sauve = 0.0
     marge_jour: tuple = (None, 0)
     etat = _load(ETAT, {})
 
@@ -4593,6 +4877,24 @@ async def watcher(app) -> None:
                     await annoncer(app.bot, texte, "or", "L'or bouge", "trading")
         except Exception as exc:  # noqa: BLE001
             print(f"Or : {exc}", flush=True)
+
+        try:  # alertes de prix demandées (vérifiées chaque minute)
+            if _load(ALERTES_OR, []):
+                d = await asyncio.to_thread(prix_or)
+                for a in alertes_touchees(d):
+                    await annoncer(app.bot, f"L'or a {'monté' if a['sens'] == 'haut' else 'descendu'} jusqu'à {_fr(a['prix'])} : il est à {_fr(d['prix'])} dollars US.",
+                                   "alerte", "Alerte de prix", "trading")
+        except Exception as exc:  # noqa: BLE001
+            print(f"Alertes de prix : {exc}", flush=True)
+
+        try:  # sauvegarde de la nuit (dès 3 h, ou au réveil du PC)
+            if now.hour >= 3 and etat.get("sauvegarde") != aujourd and time.time() - essai_sauve > 1800:
+                essai_sauve = time.time()
+                await asyncio.to_thread(sauvegarder)
+                etat["sauvegarde"] = aujourd
+                _save(ETAT, etat)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Sauvegarde : {exc}", flush=True)
 
         try:  # anniversaires (le jour même, à 9 h)
             if a_l_heure("heure_anniv", "09:00"):
@@ -4907,6 +5209,9 @@ PAGE_AUTO = r"""<!doctype html>
   .pc svg { color:var(--cyan); width:28px; height:28px; } .pc button:disabled { opacity:.5; } h2 { font-size:17px; margin:22px 0 10px; font-weight:600; color:var(--white); }
   .jauge { height:10px; border-radius:9px; background:var(--panel2); overflow:hidden; margin:4px 0 14px; } .jauge i { display:block; height:100%; width:0; background:var(--vert); }
 
+  .avisNotif { display:flex; background:#2a2011; border:1px solid #6a4a1c; border-radius:14px; margin:0 0 14px; } .avisNotif[hidden] { display:none; }
+  .avisNotif button { background:none; border:0; text-align:left; padding:12px 14px; min-height:44px; } .avisNotif button:first-child { flex:1; } .avisNotif b { display:block; color:var(--amber); font-weight:600; } .avisNotif span { font-size:14px; color:var(--text); }
+  .barreStat { display:grid; grid-template-columns:1fr auto; gap:2px 12px; padding:9px 0; font-size:15px; } .barreStat i { grid-column:1 / -1; height:6px; border-radius:3px; background:var(--panel2); overflow:hidden; position:relative; } .barreStat i::after { content:""; position:absolute; inset:0 auto 0 0; width:var(--p); background:var(--c); border-radius:3px; } .barreStat small { color:var(--muted); font-size:13px; }
   .cloche { width:42px; height:42px; border:0; border-radius:50%; background:var(--panel); display:grid; place-items:center; position:relative; } .cloche.neuf::after { content:""; position:absolute; top:7px; right:8px; width:10px; height:10px; border-radius:50%; background:var(--amber); }
   .choixQ button { display:block; width:100%; text-align:left; background:var(--panel2); border:0; border-radius:14px; padding:14px 15px; margin-top:8px; font-size:16px; min-height:50px; } .choixQ .bon { background:#15543f; } .choixQ .faux { background:#5a2a2a; }
   .grandBouton[hidden], .rang[hidden], pre[hidden], h2[hidden], .bloc[hidden], .sSaisie[hidden] { display:none !important; }
@@ -4949,6 +5254,7 @@ PAGE_AUTO = r"""<!doctype html>
   <div class="entete"><div><h1 id="salut">Bonjour</h1><div class="sous" id="date"></div></div>
     <div style="display:flex;gap:8px"><div class="etatPc"><span class="point" id="point"></span><span id="liaison">Connexion…</span></div>
     <button class="cloche" id="cloche" data-vue="messages" aria-label="Messages de Jarvis"><i data-i="cloche"></i></button></div></div>
+  <div class="avisNotif" id="avisNotif" hidden><button id="avisOuvrir"><b>Notifications éteintes</b><span id="avisTexte"></span></button><button id="avisFermer" aria-label="Plus tard">✕</button></div>
   <div class="rapides">
     <button class="dyn" id="bConduite"><i data-i="auto"></i>Conduite</button>
     <button class="dyn" data-vue="pc"><i data-i="pc"></i>Mon PC</button>
@@ -4996,10 +5302,23 @@ PAGE_AUTO = r"""<!doctype html>
   <div class="bloc texte"><div class="total chiffres" id="tTotal">–</div><div class="sous" id="tResume"></div><canvas id="tCourbe"></canvas></div>
   <div class="bloc texte"><form id="tForm">
     <div class="segments" id="tSens" style="background:var(--bg)"><button type="button" data-s="achat" aria-pressed="true">Achat</button><button type="button" data-s="vente" aria-pressed="false">Vente</button></div>
-    <div class="champs"><label>Entrée<input id="tEntree" inputmode="decimal" autocomplete="off"></label><label>Sortie<input id="tSortie" inputmode="decimal" autocomplete="off" placeholder="si fermé"></label><label>Lots<input id="tLots" inputmode="decimal" autocomplete="off" placeholder="au choix"></label></div>
+    <div class="champs"><label>Entrée<input id="tEntree" inputmode="decimal" autocomplete="off"></label><label>Sortie<input id="tSortie" inputmode="decimal" autocomplete="off" placeholder="si fermé"></label><label>Lots<input id="tLots" inputmode="decimal" autocomplete="off" placeholder="au choix"></label><label>Heure<input id="tHeure" type="time"></label></div>
     <button class="grandBouton">Noter ce trade sur l'or</button></form>
     <div class="sous" style="font-size:14px">Ou dites : « J'ai acheté 0,1 lot d'or à 3 640, vendu à 3 655 »</div></div>
   <div class="bloc" id="tListe"></div>
+  <h2>Alertes de prix</h2>
+  <div class="bloc texte"><form id="alForm" class="champs" style="grid-template-columns:1fr auto;align-items:end"><label>M'avertir si l'or touche<input id="alPrix" inputmode="decimal" autocomplete="off" placeholder="3 700"></label><button class="petit" style="min-height:44px">Ajouter</button></form></div>
+  <div class="bloc" id="alListe" hidden></div>
+  <div class="sous" style="font-size:13.5px">Le PC vérifie le prix chaque minute, s'il est allumé. Prix indicatif : un mouvement très court peut passer inaperçu.</div>
+  <h2>Mes statistiques</h2>
+  <div class="bloc texte" id="stVide"></div>
+  <div id="stTout" hidden>
+    <div class="bloc texte"><div class="sous">Gains et pertes cumulés</div><div class="total chiffres" id="stTotal"></div><canvas id="stCourbe" style="width:100%;height:170px;display:block"></canvas><div class="sous" id="stResume" style="font-size:14px"></div></div>
+    <h2>Ce qui revient</h2><div class="bloc" id="stErreurs"></div>
+    <h2>Par moment de la journée</h2><div class="bloc texte" id="stMoments"></div>
+    <h2>Par jour</h2><div class="bloc texte" id="stJours"></div>
+    <div class="sous" id="stNote" style="font-size:13.5px"></div>
+  </div>
   <div class="sous" style="font-size:13.5px">Montants estimés en dollars US : 1 lot = 100 onces, sans les frais. Votre courtier peut compter autrement.</div>
 </main>
 
@@ -5047,7 +5366,9 @@ PAGE_AUTO = r"""<!doctype html>
 <main id="vMessages" class="vue" hidden>
   <div class="entete"><h1>Messages</h1></div>
   <div class="bloc texte" id="nInvite" hidden><p id="nTexte"></p><button class="grandBouton dyn" id="nActiver">Activer les notifications</button>
+    <button class="grandBouton second dyn" id="nLien" hidden>Copier mon lien Jarvis</button>
     <div id="nConfirme" hidden><button class="grandBouton dyn" id="nOui">Oui, je l'ai reçue</button><button class="grandBouton second dyn" id="nNon">Non, rien reçu</button></div></div>
+  <div class="bloc" id="nVerifBloc"><button class="rang" id="nVerif"><span>Vérifier les notifications<small id="nVerifTexte">Envoie un essai et dit où ça bloque</small></span></button></div>
   <div class="bloc" id="msListe"></div>
   <h2>Ce que Jarvis m'envoie</h2>
   <div class="bloc" id="nGenres"></div>
@@ -5070,13 +5391,20 @@ PAGE_AUTO = r"""<!doctype html>
   <h2>Votre voix</h2>
   <div class="bloc">
     <button class="rang" id="nomOn" aria-pressed="false"><span>Dire « Jarvis » sans toucher<small id="nomTexte">Appli ouverte à l'écran seulement</small></span><i class="bascule"></i></button>
+    <button class="rang" id="nomApprendre"><span id="naAction">Apprendre « Jarvis » avec ma voix<small id="naTexte">Dites-le 10 fois, il s'ajuste à vous</small></span></button><button class="rang" id="naEffacer" hidden><span>Oublier ma façon de dire « Jarvis »</span></button>
     <button class="rang" id="conv"><span>Conversation continue<small>Jarvis réécoute après sa réponse</small></span><i class="bascule"></i></button>
   </div>
+  <div class="bloc texte" id="naEcran" hidden><p style="font-size:28px;font-weight:600;margin:0" id="naGros"></p><p class="sous" id="naEtape"></p><button class="grandBouton second dyn" id="naAnnuler">Annuler</button></div>
   <div class="sous" style="margin:14px 0 6px">Où êtes-vous d'habitude ?</div>
   <div class="segments" data-regle="bruit"><button data-v="calme">Calme</button><button data-v="normal">Normal</button><button data-v="bruyant">Bruyant</button></div>
   <div class="sous" style="margin:14px 0 6px">Attente quand vous arrêtez de parler</div>
   <div class="segments" data-regle="pause"><button data-v="500">Courte</button><button data-v="750">Normale</button><button data-v="1300">Longue</button></div>
   <div class="bloc"><button class="rang" id="testMicro"><span>Tester le micro<small id="testTexte">Parlez : la barre doit bouger</small></span><b id="testEtat">Démarrer</b></button><div class="jauge"><i id="testNiveau"></i></div></div>
+  <h2>Sauvegardes</h2>
+  <div class="bloc"><button class="rang" id="saMaintenant"><span>Sauvegarder maintenant<small id="saTexte">Vérification…</small></span></button><button class="rang" id="saCell"><span>En garder une sur mon cell<small id="saCellTexte">Dans Fichiers, donc aussi dans iCloud si vous l'utilisez</small></span></button>
+    <div class="rang" id="saRemettre" hidden><span>Remettre une sauvegarde<small><select id="saChoix" style="font-size:16px;margin-top:6px;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px"></select></small></span><button class="petit" id="saRestaurer">Remettre</button></div>
+    <button class="rang" id="saFichierB"><span>Remettre un fichier de mon cell</span></button><input type="file" id="saFichier" accept=".zip,application/zip" hidden></div>
+  <div class="sous" id="saOu" style="font-size:13.5px"></div>
   <h2>Mise à jour</h2>
   <div class="bloc"><button class="rang" id="bMaj"><span id="majTitre">Jarvis<small id="majTexte">Vérification…</small></span><b id="majAction"></b></button></div>
   <h2>Connexion</h2>
@@ -5404,6 +5732,7 @@ async function lireFlux(r, monJeton) {
 }
 async function envoyerAudio() {
   const tr = traduit; traduit = null;
+  if (tr && tr.nom) return envoyerNom(tr.nom, enreg && enreg._parle);
   if (!(enreg && enreg._parle)) { changeEtat('repos'); return; }
   if (tr && tr.voix) return envoyerVoix(tr.voix);
   if (tr) return envoyerTraduction(tr);
@@ -5474,8 +5803,26 @@ document.querySelectorAll('[data-regle]').forEach(s => s.onclick = e => { const 
 /* ---------- Journal de trading ---------- */
 let tPer = 'semaine', tSens = 'achat';
 const nf = (x, d = 2) => Number(x).toLocaleString('fr-CA', { maximumFractionDigits: d }), signe = (x, d) => (x > 0 ? '+' : '') + nf(x, d), teinte = x => x > 0 ? 'hausse' : x < 0 ? 'baisse' : '';
-ouvertures.trading = async () => { try { dessinerTrades(await (await fetch('/trades?periode=' + tPer, { headers: entetes(), credentials: 'same-origin' })).json()); } catch (e) { toast('Le PC ne répond pas'); } };
+ouvertures.trading = async () => { try { dessinerTrades(await (await fetch('/trades?periode=' + tPer, { headers: entetes(), credentials: 'same-origin' })).json()); agirAlerte(); } catch (e) { toast('Le PC ne répond pas'); } };
+function courbeGains(c, pts) { const d = devicePixelRatio || 1, W = c.width = c.clientWidth * d, H = c.height = c.clientHeight * d, x = c.getContext('2d'); if (!W) return;
+  const v = [0, ...pts], bas = Math.min(...v), haut = Math.max(...v), e = haut - bas || 1, X = i => 4 * d + i / (v.length - 1) * (W - 8 * d), Y = n => 16 * d + (haut - n) / e * (H - 32 * d);
+  x.strokeStyle = '#2b4358'; x.lineWidth = d; x.setLineDash([4 * d, 4 * d]); x.beginPath(); x.moveTo(0, Y(0)); x.lineTo(W, Y(0)); x.stroke(); x.setLineDash([]);
+  const vert = v[v.length - 1] >= 0, g = x.createLinearGradient(0, 0, 0, H); g.addColorStop(0, vert ? '#4fe0a044' : '#ff7b7b44'); g.addColorStop(1, 'transparent');
+  x.beginPath(); v.forEach((n, i) => x[i ? 'lineTo' : 'moveTo'](X(i), Y(n))); x.strokeStyle = vert ? '#4fe0a0' : '#ff7b7b'; x.lineWidth = 2.5 * d; x.lineJoin = 'round'; x.stroke(); x.lineTo(X(v.length - 1), Y(0)); x.lineTo(X(0), Y(0)); x.fillStyle = g; x.fill();
+  x.fillStyle = '#93acba'; x.font = `${12 * d}px -apple-system, sans-serif`; if (haut > 0) x.fillText(nf(haut, 0), 4 * d, 12 * d); if (bas < 0) x.fillText(nf(bas, 0), 4 * d, H - 3 * d); }
+function dessinerStats(r) { const u = r.unite === '$' ? ' $' : ' pts', peu = r.nb < 5; $('stTout').hidden = peu; $('stVide').hidden = !peu; if (peu) { $('stVide').textContent = `Il faut au moins 5 trades terminés pour les statistiques. Vous en avez ${r.nb}.`; return; }
+  $('stTotal').textContent = signe(r.total, 0) + u; $('stTotal').className = 'total chiffres ' + teinte(r.total);
+  $('stResume').textContent = `${r.nb} trades · ${r.taux} % gagnants · gain moyen ${nf(r.gain_moyen)}${u} · perte moyenne ${nf(r.perte_moyenne)}${u} · plus grosse baisse ${nf(r.creux)}${u}`; courbeGains($('stCourbe'), r.cumul.map(x => x.v));
+  $('stErreurs').innerHTML = r.erreurs.length ? r.erreurs.map(t => `<div class="rang"><span>${esc(t)}</span></div>`).join('') : '<div class="rang"><span>Aucune erreur qui revient pour l\'instant.</span></div>';
+  const barres = l => { const m = Math.max(...l.map(x => Math.abs(x.total))) || 1; return l.map(x => `<div class="barreStat"><span>${esc(x.nom)}${x.nom === r.meilleur ? ' ⭐' : ''}</span><b class="chiffres ${teinte(x.total)}">${signe(x.total, 0)}${u}</b><small>${x.nb} trade${x.nb > 1 ? 's' : ''} · ${x.taux} % gagnants</small><i style="--p:${Math.round(Math.abs(x.total) / m * 100)}%;--c:${x.total >= 0 ? 'var(--vert)' : 'var(--red)'}"></i></div>`).join('') || '<div class="sous">Pas encore d\'heure connue. Notez un trade quand vous entrez, puis quand vous sortez, ou écrivez l\'heure.</div>'; };
+  $('stMoments').innerHTML = barres(r.moments); $('stJours').innerHTML = barres(r.jours);
+  $('stNote').textContent = (r.nb < 30 ? 'Moins de 30 trades : prenez ça comme un indice, pas une preuve. ' : '') + (r.sans_heure ? `${r.sans_heure} trade${r.sans_heure > 1 ? 's' : ''} noté${r.sans_heure > 1 ? 's' : ''} après coup, sans heure, ne compte${r.sans_heure > 1 ? 'nt' : ''} pas dans les moments. ` : '') + (r.exclus ? `${r.exclus} trade(s) d\'autres marchés exclus : sans la taille, on ne peut pas les additionner. ` : '') + 'Montants estimés, sans les frais.'; }
+function dessinerAlertes(d) { if (d.erreur) toast(d.erreur); else if (d.dit) toast(d.dit); const z = $('alListe'); z.innerHTML = ''; z.hidden = !d.alertes.length;
+  [...d.alertes].sort((a, b) => b.prix - a.prix).forEach(a => { const r = document.createElement('div'); r.className = 'rang'; r.innerHTML = `<span>${a.sens === 'haut' ? 'Si l\'or monte à' : 'Si l\'or descend à'} ${nf(a.prix)} $</span><button class="petit" aria-label="Enlever cette alerte">✕</button>`; r.querySelector('button').onclick = () => agirAlerte({ action:'supprimer', id:a.id }); z.appendChild(r); }); }
+async function agirAlerte(b) { try { const d = b ? await poster('/alertes', b) : await (await fetch('/alertes', { headers: entetes(), credentials: 'same-origin' })).json(); dessinerAlertes(d); return !d.erreur; } catch (e) { toast('Le PC ne répond pas'); return false; } }
+$('alForm').onsubmit = async e => { e.preventDefault(); const v = $('alPrix').value.trim(); if (!v) return; if (await agirAlerte({ action:'ajouter', prix:v })) { $('alPrix').value = ''; document.activeElement.blur(); } };
 function dessinerTrades(b) {
+  if (b.stats) dessinerStats(b.stats);
   document.querySelectorAll('#tPeriode button').forEach(x => x.setAttribute('aria-pressed', x.dataset.p === tPer));
   const pts = Object.entries(b.points), complet = b.montant != null && !b.sans_taille, val = complet ? b.montant : pts.length === 1 ? pts[0][1] : 0;
   $('tTotal').className = 'total chiffres ' + teinte(val);
@@ -5495,7 +5842,7 @@ async function agirTrade(b) { try { const d = await poster('/trades', { ...b, pe
 $('tPeriode').onclick = e => { const b = e.target.closest('[data-p]'); if (b) { tPer = b.dataset.p; ouvertures.trading(); } };
 $('tSens').onclick = e => { const b = e.target.closest('[data-s]'); if (b) { tSens = b.dataset.s; document.querySelectorAll('#tSens button').forEach(x => x.setAttribute('aria-pressed', x === b)); } };
 $('tForm').onsubmit = async e => { e.preventDefault(); if (!$('tEntree').value.trim()) { toast('Écrivez le prix d\'entrée'); return; }
-  if (await agirTrade({ action:'ajouter', sens:tSens, entree:$('tEntree').value, sortie:$('tSortie').value, taille:$('tLots').value })) { ['tEntree', 'tSortie'].forEach(i => $(i).value = ''); document.activeElement.blur(); toast('Trade noté'); } };
+  if (await agirTrade({ action:'ajouter', sens:tSens, entree:$('tEntree').value, sortie:$('tSortie').value, taille:$('tLots').value, heure:$('tHeure').value })) { ['tEntree', 'tSortie', 'tHeure'].forEach(i => $(i).value = ''); document.activeElement.blur(); toast('Trade noté'); } };
 
 /* ---------- Lire un papier ---------- */
 $('pPrendre').onclick = () => $('pFichier').click();
@@ -5560,15 +5907,27 @@ $('lePlus').onclick = () => { const l = laLecon; if (l && etat === 'repos') { mo
 let mesNotifs = null, dernierMsg = 0, attendRecu = false;
 function pastille(id) { dernierMsg = id || dernierMsg; $('cloche').classList.toggle('neuf', dernierMsg > Number(garde('jarvis-lu') || 0)); }
 ouvertures.messages = async () => { try { if (!mesNotifs) { mesNotifs = await (await fetch('/notifs', { headers: entetes(), credentials: 'same-origin' })).json(); dessinerNotifs(); } mesNotifs = await (await fetch('/notifs?cle_push=1', { headers: entetes(), credentials: 'same-origin' })).json(); dessinerNotifs(); } catch (e) { toast('Le PC ne répond pas'); } };
+const iphone = /iPhone|iPad/.test(navigator.userAgent), surAccueil = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+const versionIos = () => { const m = navigator.userAgent.match(/OS (\d+)_(\d+)/); return m ? Number(m[1]) + Number(m[2]) / 100 : 0; };
+const lienComplet = () => { const c = CLE || new URL(document.querySelector('link[rel=manifest]').href).searchParams.get('cle') || ''; return location.origin + '/auto' + (c ? '?cle=' + encodeURIComponent(c) : ''); };
+function blocage() {   // ce qui empêche les notifications, en mots simples ('' = rien)
+  if (!pushPossible()) { if (iphone && versionIos() && versionIos() < 16.04) return 'Votre iPhone doit être à jour (iOS 16.4 ou plus) : Réglages → Général → Mise à jour logicielle.';
+    if (iphone && !surAccueil) return 'Vous êtes dans Safari. Touchez Partager, puis « Sur l\'écran d\'accueil », et ouvrez Jarvis avec cette icône.';
+    if (iphone) return 'Votre icône Jarvis est trop vieille pour les notifications. 1) Copiez votre lien ci-dessous. 2) Supprimez l\'icône Jarvis. 3) Collez le lien dans Safari. 4) Touchez Partager, puis « Sur l\'écran d\'accueil ». 5) Ouvrez la nouvelle icône et revenez ici.';
+    return 'Ce navigateur ne permet pas les notifications.'; }
+  if (Notification.permission === 'denied') return 'Elles sont bloquées. Sur l\'iPhone : Réglages → Notifications → Jarvis → Autoriser les notifications.';
+  return ''; }
 const pushPossible = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 function dessinerNotifs() { const d = mesNotifs; if (d.messages.length) { garde('jarvis-lu', String(d.messages[0].id)); pastille(d.messages[0].id); }
   $('msListe').innerHTML = d.messages.length ? '' : '<div class="vide" style="padding:14px 0">Rien pour l\'instant. Les rappels et alertes de Jarvis arriveront ici.</div>';
   d.messages.slice(0, 30).forEach(m => { const r = document.createElement(m.vue === 'lecon' ? 'button' : 'div'); r.className = 'rang'; r.innerHTML = `<span style="user-select:text;-webkit-user-select:text">${esc(m.texte)}<small>${new Date(m.t * 1000).toLocaleString('fr-CA', { weekday:'short', day:'numeric', month:'short', hour:'numeric', minute:'2-digit' })}</small></span>`; if (m.vue === 'lecon') r.onclick = () => { matiere = 'trading'; montrer('lecon'); }; $('msListe').appendChild(r); });
   $('nGenres').innerHTML = ''; Object.entries(d.genres).forEach(([k, [nom, oui]]) => { const b = document.createElement('button'); b.className = 'rang'; b.setAttribute('aria-pressed', oui); b.innerHTML = `<span>${esc(nom)}</span><i class="bascule"></i>`; b.onclick = () => agirNotif({ action:'genre', genre:k, oui:!oui }); $('nGenres').appendChild(b); });
-  const permis = pushPossible() && Notification.permission === 'granted' && d.abonnes > 0 && garde('jarvis-push') === 'oui';
+  const permis = pushPossible() && Notification.permission === 'granted' && d.abonnes > 0 && garde('jarvis-push') !== 'non';
   $('nInvite').hidden = permis && !attendRecu; $('nConfirme').hidden = !attendRecu; $('nActiver').hidden = attendRecu;
-  if (!attendRecu) $('nTexte').textContent = pushPossible() ? 'Recevez les rappels et alertes de Jarvis directement ici, sans Telegram.' : 'Pour activer les notifications : ouvrez votre lien Jarvis dans Safari, touchez Partager, puis « Sur l\'écran d\'accueil ». Supprimez l\'ancienne icône et ouvrez la nouvelle.';
-  $('nActiver').disabled = !pushPossible(); $('nTelegram').hidden = !d.token; $('nTelegram').setAttribute('aria-pressed', d.telegram); $('nTelTexte').textContent = d.telegram ? 'Encore branché' : 'Débranché : tout passe par l\'appli'; }
+  $('nLien').hidden = pushPossible() || !iphone; $('nVerifBloc').hidden = !permis; avisNotif(!permis);
+  if (d.souci && !attendRecu) { $('nInvite').hidden = false; $('nTexte').textContent = 'Dernier envoi raté : ' + d.souci + '. Touchez le bouton pour les réactiver.'; }
+  else if (!attendRecu) $('nTexte').textContent = blocage() || 'Recevez les rappels et alertes de Jarvis directement ici, même quand l\'appli est fermée.';
+  $('nActiver').disabled = !!blocage(); $('nTelegram').hidden = !d.token; $('nTelegram').setAttribute('aria-pressed', d.telegram); $('nTelTexte').textContent = d.telegram ? 'Encore branché' : 'Débranché : tout passe par l\'appli'; }
 async function agirNotif(b) { try { const d = await poster('/notifs?cle_push=1', b); if (d.erreur) throw new Error(d.erreur); if (d.messages) { mesNotifs = d; dessinerNotifs(); } return d; } catch (e) { toast(e.message || 'Le PC ne répond pas'); return null; } }
 const octets = t => Uint8Array.from(atob((t + '='.repeat((4 - t.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 let sw = null; if (pushPossible()) navigator.serviceWorker.register('/sw.js' + (CLE ? '?cle=' + encodeURIComponent(CLE) : '')).then(r => { sw = r; }).catch(() => {});
@@ -5576,16 +5935,31 @@ $('nActiver').onclick = async () => { if (!mesNotifs || !mesNotifs.cle) { toast(
   try { const ok = await Notification.requestPermission(); if (ok !== 'granted') { toast('Refusé. Allez dans Réglages → Notifications → Jarvis pour les permettre.'); return; }
     const r = sw || await navigator.serviceWorker.ready; let a = await r.pushManager.getSubscription(); const cle = octets(mesNotifs.cle);
     if (a && a.options && a.options.applicationServerKey && String(new Uint8Array(a.options.applicationServerKey)) !== String(cle)) { await a.unsubscribe(); a = null; }
+    if (a && mesNotifs.souci) { await a.unsubscribe(); a = null; }   // l'ancien abonnement ne marche plus : on en refait un neuf
     a = a || await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: cle });
     $('nTexte').textContent = 'J\'envoie une notification d\'essai…'; const d = await agirNotif({ action:'abonner', abonnement: a.toJSON() }); if (!d) { dessinerNotifs(); return; }
-    garde('jarvis-push', 'oui'); attendRecu = true; mesNotifs.abonnes = 1; dessinerNotifs(); $('nTexte').textContent = 'Avez-vous reçu la notification de Jarvis ? Regardez en haut de l\'écran ou dans le centre de notifications.';
+    garde('jarvis-push', 'oui'); attendRecu = true; mesNotifs.abonnes = 1; mesNotifs.souci = ''; dessinerNotifs(); $('nTexte').textContent = 'Envoyée. J\'attends que votre cell la reçoive…';
+    $('nTexte').textContent = await arrivee(d.id) ? 'Votre cell l\'a reçue. L\'avez-vous vue ? Regardez en haut de l\'écran ou dans le centre de notifications.' : 'Apple l\'a acceptée, mais votre cell ne confirme pas encore. L\'avez-vous vue ?';
   } catch (e) { toast('Activation impossible : ' + e.message); } };
+async function arrivee(id) { for (let k = 0; k < 12; k++) { await new Promise(ok => setTimeout(ok, 1000)); try { const d = await (await fetch('/notifs', { headers: entetes(), credentials: 'same-origin' })).json(); if (d.recu === id) return true; } catch (e) {} } return false; }
+$('nVerif').onclick = async () => { const z = $('nVerifTexte'), b = blocage(); if (b) { z.textContent = b; return; } z.textContent = 'J\'envoie un essai…'; await synchroPush();
+  const d = await poster('/notifs', { action:'essai' }).catch(() => ({ erreur:'Le PC ne répond pas.' })); if (d.erreur) { z.textContent = d.erreur; return; } z.textContent = 'Envoyée. J\'attends votre cell…';
+  z.textContent = await arrivee(d.id) ? 'Votre cell l\'a reçue. Si vous ne voyez rien : éteignez « Ne pas déranger », et dans Réglages → Notifications → Jarvis, permettez les bannières et les sons.' : 'Apple l\'a acceptée, mais votre cell ne l\'a pas confirmée. Vérifiez votre connexion, puis réessayez.'; };
+$('nLien').onclick = async () => { try { await navigator.clipboard.writeText(lienComplet()); toast('Lien copié. Gardez-le pour vous : il contient votre clé'); } catch (e) { prompt('Copiez ce lien :', lienComplet()); } };
+// À chaque ouverture : si l'iPhone a changé l'abonnement ou si le PC l'a perdu, on le remet sans rien demander.
+async function synchroPush() { if (!pushPossible() || Notification.permission !== 'granted' || garde('jarvis-push') === 'non') return;
+  try { const d = await (await fetch('/notifs?cle_push=1', { headers: entetes(), credentials: 'same-origin' })).json(); if (!d.cle) return; const cle = octets(d.cle), r = sw || await navigator.serviceWorker.ready; let a = await r.pushManager.getSubscription();
+    if (a && (d.souci || !d.abonnes || (a.options && a.options.applicationServerKey && String(new Uint8Array(a.options.applicationServerKey)) !== String(cle)))) { await a.unsubscribe(); a = null; }
+    a = a || await r.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: cle }); await poster('/notifs', { action:'sync', abonnement: a.toJSON() }); garde('jarvis-push', 'oui'); } catch (e) {} }
+function avisNotif(oui) { const plusTard = Number(garde('jarvis-avis') || 0); $('avisNotif').hidden = !oui || Date.now() < plusTard; $('avisTexte').textContent = blocage() ? 'Touchez pour voir comment les activer' : 'Touchez pour les activer'; }
+$('avisOuvrir').onclick = () => montrer('messages'); $('avisFermer').onclick = () => { garde('jarvis-avis', String(Date.now() + 7 * 86400000)); $('avisNotif').hidden = true; };
 $('nOui').onclick = async () => { attendRecu = false; if (mesNotifs.token && mesNotifs.telegram) { if (await agirNotif({ action:'telegram', oui:false })) { mesNotifs.telegram = false; toast('C\'est fait : Telegram est débranché'); } } else toast('Parfait !'); dessinerNotifs(); };
 $('nNon').onclick = () => { attendRecu = false; garde('jarvis-push', 'non'); dessinerNotifs(); $('nTexte').textContent = 'Vérifiez dans Réglages → Notifications → Jarvis, et que le mode Ne pas déranger est éteint. Telegram reste branché en attendant.'; };
 $('nTelegram').onclick = async () => { const oui = !mesNotifs.telegram; if (await agirNotif({ action:'telegram', oui })) { mesNotifs.telegram = oui; dessinerNotifs(); toast(oui ? 'Telegram rebranché' : 'Telegram débranché'); } };
 $('nVider').onclick = () => agirNotif({ action:'effacer' });
 const allerA = v => { if (v === 'lecon') matiere = 'trading'; if (vues[v]) montrer(v); };
 if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.vue) allerA(e.data.vue); });
+setTimeout(async () => { await synchroPush(); try { const d = await (await fetch('/notifs', { headers: entetes(), credentials: 'same-origin' })).json(); avisNotif(!(pushPossible() && Notification.permission === 'granted' && d.abonnes > 0 && !d.souci)); } catch (e) {} }, 1200);
 if (vues[location.hash.slice(1)]) { const v = location.hash.slice(1); history.replaceState(null, '', location.pathname + location.search); setTimeout(() => allerA(v), 50); }
 
 /* ---------- Voix et cerveau de Jarvis ---------- */
@@ -5637,6 +6011,40 @@ async function envoyerVoix(quoi) { const monJeton = ++jeton; changeEtat('pense')
     if (d.erreur) toast(d.erreur); if (d.reste === 0) { toast('Je connais votre voix !'); mvFin(); } else mvEtape(3 - d.reste);
   } catch (e) { if (monJeton === jeton) { toast('Le PC ne répond pas'); changeEtat('repos'); } } }
 
+/* ---------- Apprendre « Jarvis » (10 fois) ---------- */
+let naActif = false; const CONSIGNES = ['Normalement', 'Encore, normalement', 'Comme une question : « Jarvis ? »', 'Un peu plus fort', 'Doucement', 'Plus vite', 'Reculez d\'un pas', 'Encore de loin', 'Comme pour l\'appeler', 'Une dernière, normalement'];
+function dessinerNom(d) { $('naTexte').textContent = d.appris ? 'Appris' + (d.res ? ` · reconnu ${d.res[1]} % du temps dans mon essai (avant : ${d.res[0]} %)` : '') : 'Dites-le 10 fois, il s\'ajuste à vous'; $('naAction').firstChild.textContent = d.appris ? 'Réapprendre « Jarvis »' : 'Apprendre « Jarvis » avec ma voix'; $('naEffacer').hidden = !d.appris; }
+async function chargerNom() { try { dessinerNom(await (await fetch('/monnom', { headers: entetes(), credentials: 'same-origin' })).json()); } catch (e) {} }
+function naFin() { naActif = false; traduit = null; $('naEcran').hidden = true; chargerNom(); }
+function naTour(reste, souci) { if (!naActif) return; const n = 10 - reste; $('naGros').textContent = `Dites « Jarvis » (${n + 1} sur 10)`; $('naEtape').textContent = (souci ? souci + ' ' : '') + CONSIGNES[n] + '.'; traduit = { nom: reste }; ecouter(false, true); }
+$('nomApprendre').onclick = async () => { if (etat !== 'repos' || naActif) return; naActif = true; try { await preparer(); } catch (e) { naActif = false; toast('Micro refusé. Allez dans Réglages → Safari → Micro → Autoriser.'); return; }
+  $('naEcran').hidden = false; $('naGros').textContent = 'Un instant…'; $('naEtape').textContent = 'Je me prépare. Placez-vous dans un endroit calme.'; $('naEcran').scrollIntoView({ block:'center' });
+  const d = await poster('/monnom', { action:'commencer' }).catch(() => ({ erreur:'Le PC ne répond pas' })); if (d.erreur) { toast(d.erreur); naFin(); return; } naTour(10); };
+$('naAnnuler').onclick = () => { naActif = false; if (etat !== 'repos') arreter(); naFin(); };
+let naPret = 0; $('naEffacer').onclick = async () => { if (Date.now() - naPret > 4000) { naPret = Date.now(); toast('Touchez encore pour effacer'); return; } naPret = 0; await poster('/monnom', { action:'effacer' }).catch(() => {}); chargerNom(); };
+async function envoyerNom(reste, parle) { if (!naActif) return; if (!parle) { changeEtat('repos'); setTimeout(() => naTour(reste, 'Je n\'ai rien entendu.'), 300); return; }
+  const monJeton = ++jeton; changeEtat('pense'); if (reste === 1) { $('naGros').textContent = 'J\'apprends…'; $('naEtape').textContent = 'Ça prend quelques secondes.'; }
+  try { const d = await (await fetch('/monnom', { method:'POST', headers: entetes({ 'Content-Type': enreg.mimeType || 'audio/mp4' }), body: new Blob(morceaux, { type: enreg.mimeType || 'audio/mp4' }), credentials:'same-origin' })).json(); if (monJeton !== jeton || !naActif) return; changeEtat('repos');
+    if (d.fini) { toast('C\'est appris ! Dites « Jarvis ? » pour essayer'); naFin(); return; } if (d.reste == null || d.avant != null) { toast(d.erreur || 'Ça n\'a pas marché'); naFin(); return; }
+    bip(d.erreur ? 440 : 990, 0.07); setTimeout(() => naTour(d.reste, d.erreur), 450);
+  } catch (e) { if (monJeton === jeton) { toast('Le PC ne répond pas'); changeEtat('repos'); naFin(); } } }
+chargerNom();
+
+/* ---------- Sauvegardes ---------- */
+let sauve = null;
+function dessinerSauve(d) { if (d.erreur) { toast(d.erreur); return; } if (d.dit) toast(d.dit); sauve = d; $('saTexte').textContent = d.quand ? 'Dernière : ' + new Date(d.quand * 1000).toLocaleString('fr-CA', { weekday:'long', day:'numeric', month:'long', hour:'numeric', minute:'2-digit' }) : 'Aucune pour l\'instant';
+  $('saOu').textContent = (d.souci || (d.windows ? 'Aussi dans ' + d.windows + (d.nuage ? ', copié dans OneDrive.' : ', sur ce PC seulement.') : '')) + (d.nuage ? '' : ' Pour être protégé si le PC brise, gardez-en une sur votre cell de temps en temps.') + ' Les mots de passe et les clés n\'y sont pas.';
+  $('saChoix').innerHTML = d.liste.map(n => `<option value="${esc(n)}">${esc(n.replace(/^Jarvis-|\.zip$/g, ''))}</option>`).join(''); $('saRemettre').hidden = !d.liste.length; }
+async function chargerSauve() { try { dessinerSauve(await (await fetch('/sauvegarde', { headers: entetes(), credentials: 'same-origin' })).json()); } catch (e) {} }
+$('saMaintenant').onclick = async () => { $('saTexte').textContent = 'Sauvegarde…'; try { dessinerSauve(await poster('/sauvegarde', { action:'maintenant' })); } catch (e) { toast('Le PC ne répond pas'); } };
+let saFichier = null; $('saCell').onclick = async () => { try { if (!saFichier) { $('saCellTexte').textContent = 'Je prépare le fichier…'; const b = await (await fetch('/sauvegarde?telecharger=1', { headers: entetes(), credentials: 'same-origin' })).blob(); saFichier = new File([b], `Jarvis-${new Date().toLocaleDateString('fr-CA')}.zip`, { type:'application/zip' }); setTimeout(() => { saFichier = null; $('saCellTexte').textContent = 'Dans Fichiers, donc aussi dans iCloud si vous l\'utilisez'; }, 120000); }
+    if (navigator.canShare && navigator.canShare({ files:[saFichier] })) { if (navigator.userActivation && !navigator.userActivation.isActive) throw { name:'NotAllowedError' }; await navigator.share({ files:[saFichier] }); }
+    else { const a = document.createElement('a'); a.href = URL.createObjectURL(saFichier); a.download = saFichier.name; a.click(); } $('saCellTexte').textContent = 'Choisissez « Enregistrer dans Fichiers »';
+  } catch (e) { $('saCellTexte').textContent = e.name === 'NotAllowedError' ? 'Prêt : touchez encore pour l\'enregistrer' : e.name === 'AbortError' ? 'Annulé' : 'Ça n\'a pas marché'; } };
+let saPret = 0; $('saRestaurer').onclick = async () => { if (Date.now() - saPret > 5000) { saPret = Date.now(); toast('Vos données actuelles seront remplacées. Touchez encore pour confirmer'); return; } saPret = 0; try { dessinerSauve(await poster('/sauvegarde', { action:'restaurer', nom:$('saChoix').value })); } catch (e) { toast('Le PC ne répond pas'); } };
+$('saFichierB').onclick = () => $('saFichier').click(); $('saFichier').onchange = async () => { const f = $('saFichier').files[0]; $('saFichier').value = ''; if (!f || !confirm('Remplacer vos données actuelles par ce fichier ?')) return; try { dessinerSauve(await (await fetch('/sauvegarde', { method:'POST', headers: entetes({ 'Content-Type':'application/zip' }), body:f, credentials:'same-origin' })).json()); } catch (e) { toast('Le PC ne répond pas'); } };
+chargerSauve();
+
 /* ---------- Mise à jour ---------- */
 let majVersion = '', majDispo = false, majEnCours = false;
 function majAffiche(texte, action) { $('majTexte').textContent = texte; $('majAction').textContent = action; document.querySelector('nav [data-vue=reglages]').classList.toggle('neuf', majDispo); }
@@ -5672,7 +6080,7 @@ function nomEtat() { $('nomOn').setAttribute('aria-pressed', nomActif);
 function nomPret() { recu = []; avant = []; calme = 99; saute = 0; fondNom = 0.01; if (sNom && sNom.readyState === 1) sNom.send('{"t":"pret"}'); }
 let recu = [], position = 0, somme = 0, compte = 0, avant = [], calme = 99, saute = 0, fondNom = 0.01;
 function nomSon(c) {   // micro → 16 kHz, 8 bits ; le silence n'est pas envoyé (données cellulaires)
-  if (!nomOuvert || etat !== 'repos' || essai || !sNom || sNom.readyState !== 1) return;
+  if (!nomOuvert || etat !== 'repos' || essai || naActif || !sNom || sNom.readyState !== 1) return;
   const pas = ctx.sampleRate / 16000;
   for (const v of c) { somme += v; compte++; position++; if (position >= pas) { position -= pas; recu.push(somme / compte); somme = compte = 0; } }
   while (recu.length >= 1280) {
@@ -7228,30 +7636,178 @@ def nom_entendu(texte: str, score: float) -> bool:
     """Deuxième vérification : le texte reconnu ressemble-t-il vraiment à « Jarvis » ?"""
     if NOM_DEBUT.search(texte):
         return True
+    if _mot_reveil.get("perso") and (score > 0.9 or (score > 0.6 and _alias(texte) in _mot_reveil["alias"])):
+        return True   # il a appris sa voix : on se fie plus au détecteur qu'au texte
     mots = re.findall(r"[^\W_]+(?:['’][^\W_]+)?", texte)
     return bool(len(mots) <= 2 and _NOM_SEUL.search(texte)) or (score > 0.9 and bool(_NOM_SUITE.search(texte)))
 _nom = {"jusqua": 0.0, "reveil": 0.0}   # jusqua : Jarvis vient de dire son propre nom, il ne doit pas s'appeler lui-même
 _mot_reveil: dict = {}
 
 
+MON_NOM = HOME / "mon_jarvis.npz"      # le réseau ajusté à sa façon de dire « Jarvis »
+NEGATIFS = HOME / "jarvis_negatifs.npz"  # sons qui ressemblent à « Jarvis » sans l'être (voix de synthèse)
+NEGATIFS_SHA = "5d28a1d5c79050fefed2089f013ff324f7c2d48c58d3b8db5b215770f0f50049"
+NB_NOMS = 10
+_mes_noms: list = []
+
+
+def _reseau_jarvis() -> list:
+    """[moyennes, écarts, a, b, c, d] : celui ajusté à sa voix s'il existe, sinon celui d'origine."""
+    import numpy as np
+
+    if "reseau" not in _mot_reveil:
+        z = np.load(io.BytesIO(base64.b64decode(JARVIS_MOT)))
+        r = [z[k].astype(np.float32) for k in ("m", "e", "a", "b", "c", "d")]
+        r[4], r[5] = r[4][:, 0], float(r[5][0])
+        _mot_reveil.update(origine=r, reseau=r, perso=False, alias=set())
+        if MON_NOM.exists():
+            try:
+                z = np.load(MON_NOM)
+                _mot_reveil.update(reseau=r[:2] + [z["a"], z["b"], z["c"], float(z["d"])], perso=True, alias=set(z["alias"].tolist()))
+            except Exception as exc:  # noqa: BLE001
+                print(f"Ta façon de dire « Jarvis » n'a pas pu être relue : {exc}", flush=True)
+    return _mot_reveil["reseau"]
+
+
+def _score_jarvis(r: list, x):
+    import numpy as np
+
+    return 1 / (1 + np.exp(-np.clip(np.maximum(x @ r[2] + r[3], 0) @ r[4] + r[5], -30, 30)))
+
+
 def entendre_jarvis(m) -> float:
     """Chance (0 à 1) qu'on vienne de dire « Jarvis » en français. Petit réseau entraîné pour ce mot ;
     il réutilise les calculs que « Hey Jarvis » a déjà faits."""
-    import numpy as np
-
     try:
-        if "reseau" not in _mot_reveil:
-            z = np.load(io.BytesIO(base64.b64decode(JARVIS_MOT)))
-            _mot_reveil["reseau"] = [z[k].astype(np.float32) for k in ("m", "e", "a", "b", "c", "d")]
-        moy, ec, a, b, c, d = _mot_reveil["reseau"]
-        x = (m.preprocessor.get_features(len(moy) // 96).reshape(-1) - moy) / ec
-        v = float(np.maximum(x @ a + b, 0) @ c[:, 0] + d[0])
-        return 1 / (1 + float(np.exp(-max(-30.0, min(30.0, v)))))
+        r = _reseau_jarvis()
+        return float(_score_jarvis(r, (m.preprocessor.get_features(len(r[0]) // 96).reshape(-1) - r[0]) / r[1]))
     except Exception as exc:  # noqa: BLE001
         if not _mot_reveil.get("panne"):
             _mot_reveil["panne"] = True
             print(f"« Jarvis » tout court indisponible ({exc}), « Hey Jarvis » marche encore.", flush=True)
         return 0.0
+
+
+def _alias(texte: str) -> str:
+    return re.sub(r"[^a-z' ]", "", _sans_accents(texte).replace("’", "'")).strip()
+
+
+def preparer_nom() -> None:
+    """Outil d'écoute et sons d'entraînement (1,3 Mo, une seule fois)."""
+    import hashlib
+
+    if "calcul" not in _mot_reveil:
+        import openwakeword
+        import openwakeword.utils
+
+        _mot_reveil["calcul"] = openwakeword.utils.AudioFeatures()
+    if not NEGATIFS.exists():
+        r = httpx.get(MAJ_URL + "donnees/jarvis_negatifs.npz", timeout=60, follow_redirects=True)
+        r.raise_for_status()
+        if hashlib.sha256(r.content).hexdigest() != NEGATIFS_SHA:
+            raise RuntimeError("fichier abîmé, réessaie dans quelques minutes")
+        NEGATIFS.write_bytes(r.content)
+
+
+def _mot_seul(x):
+    """Garde seulement le mot dans l'enregistrement. None si ça ne ressemble pas à un mot court."""
+    import numpy as np
+
+    n = len(x) // 320
+    if n < 15:
+        return None
+    f = np.sqrt((x[:n * 320].reshape(n, 320) ** 2).mean(1))
+    seuil = max(0.004, float(f.max()) * 0.12, float(np.percentile(f, 15)) * 2.5)
+    k = np.where(f > seuil)[0]
+    if not len(k):
+        return None
+    groupes, g = [], [k[0], k[0]]
+    for i in k[1:]:
+        if i - g[1] > 9:   # plus de 180 ms de silence : un autre son
+            groupes.append(g)
+            g = [i, i]
+        g[1] = i
+    groupes.append(g)
+    a, b = max(groupes, key=lambda g: float((f[g[0]:g[1] + 1] ** 2).sum()))
+    if not 0.22 <= (b - a + 1) * 0.02 <= 1.4:
+        return None
+    mot = x[max(0, a - 1) * 320:(b + 2) * 320]
+    return (mot / max(1e-4, float(np.abs(mot).max())) * 0.3).astype(np.float32)
+
+
+def _exemples(mot, n: int, rng):
+    """Le même « Jarvis » dans différentes conditions : plus fort, plus loin, avec du bruit, dans une pièce."""
+    import numpy as np
+
+    out = []
+    for _ in range(n):
+        x = mot * 10 ** rng.uniform(-1.0, 0.45)
+        if rng.random() < 0.45:
+            t = int(rng.uniform(0.1, 0.35) * 16000)
+            h = rng.normal(0, 1, t) * np.exp(-np.arange(t) / t * 6) * rng.uniform(0.03, 0.12)
+            h[0] = 1
+            x = np.convolve(x, h)[:len(x) + 3200]
+        avant = int(rng.uniform(1.0, 1.35) * 16000)
+        y = np.concatenate([np.zeros(avant), x, np.zeros(6000)])
+        bruit = rng.normal(0, 1, len(y))
+        if rng.random() < 0.6:   # bruit grave, comme une auto ou un ventilateur
+            bruit = np.convolve(bruit, np.exp(-np.arange(200) / rng.uniform(5, 40)), "same")
+        y = y + bruit / np.abs(bruit).max() * 10 ** rng.uniform(-3.7, -1.7)
+        e = _mot_reveil["calcul"]._get_embeddings((np.clip(y, -1, 1) * 32767).astype(np.int16))
+        f = np.lib.stride_tricks.sliding_window_view(e, (8, 96)).reshape(-1, 768)
+        fin = (np.arange(len(f)) + 7) * 1280 + 76 * 160 + 400
+        out.append(f[(fin >= avant + len(mot) - 800) & (fin <= avant + len(mot) + 4000)])
+    return out
+
+
+def _ajuster(r0: list, pos, neg, graine: int = 0) -> list:
+    """Quelques centaines de petits pas d'apprentissage, en restant proche du réseau d'origine."""
+    import numpy as np
+
+    rng, w0 = np.random.default_rng(graine), [np.array(v, dtype=np.float32) for v in r0[2:]]
+    w, m, v = [x.copy() for x in w0], [np.zeros_like(x) for x in w0], [np.zeros_like(x) for x in w0]
+    y = np.r_[np.ones(64), np.zeros(192)].astype(np.float32)
+    poids = np.r_[np.full(64, 0.5 / 64), np.full(192, 0.5 / 192)].astype(np.float32)
+    for k in range(1, 401):
+        x = np.concatenate([pos[rng.integers(len(pos), size=64)], neg[rng.integers(len(neg), size=192)]])
+        h = x @ w[0] + w[1]
+        a = np.maximum(h, 0)
+        d = (1 / (1 + np.exp(-np.clip(a @ w[2] + w[3], -30, 30))) - y) * poids
+        dh = np.outer(d, w[2]) * (h > 0)
+        for i, g in enumerate((x.T @ dh, dh.sum(0), a.T @ d, d.sum())):
+            g = g + 0.05 * (w[i] - w0[i])
+            m[i], v[i] = 0.9 * m[i] + 0.1 * g, 0.999 * v[i] + 0.001 * g * g
+            w[i] = w[i] - 1e-3 * (m[i] / (1 - 0.9 ** k)) / (np.sqrt(v[i] / (1 - 0.999 ** k)) + 1e-8)
+    return r0[:2] + w[:3] + [float(w[3])]
+
+
+def apprendre_nom(noms: list) -> dict:
+    """Ajuste la détection à sa voix. Se vérifie d'abord sur des exemples gardés de côté."""
+    import numpy as np
+
+    preparer_nom()
+    _reseau_jarvis()
+    r0, rng = _mot_reveil["origine"], np.random.default_rng(1)
+    neg = np.load(NEGATIFS)["n"].astype(np.float32) / 127 * 5
+    ex = [[((f - r0[0]) / r0[1]).astype(np.float32) for f in _exemples(mot, 10, rng)] for mot, _ in noms]
+    avant = apres = total = 0
+    for pli in range(5):   # apprend avec 8, vérifie avec les 2 autres
+        test = [f for i, l in enumerate(ex) if i % 5 == pli for f in l]
+        r = _ajuster(r0, np.concatenate([f for i, l in enumerate(ex) if i % 5 != pli for f in l]), neg, pli)
+        avant += sum(float(_score_jarvis(r0, f).max()) > 0.6 for f in test)
+        apres += sum(float(_score_jarvis(r, f).max()) > 0.6 for f in test)
+        total += len(test)
+    res = {"avant": round(100 * avant / total), "apres": round(100 * apres / total)}
+    if apres < avant or apres < total * 0.6:
+        return {**res, "erreur": "Les 10 « Jarvis » sont trop différents ou mal captés. Recommence dans un endroit calme."}
+    r = _ajuster(r0, np.concatenate([f for l in ex for f in l]), neg)
+    alias = sorted({a for _, t in noms if (a := _alias(t)) and len(a) > 3 and len(a.split()) <= 2
+                    and a not in ("merci", "sous-titres", "j'arrive", "bonjour", "d'accord", "voila", "allo")})
+    with open(MON_NOM, "wb") as fh:
+        np.savez_compressed(fh, a=r[2], b=r[3], c=r[4], d=r[5], alias=np.array(alias, dtype=str), res=np.array([res["avant"], res["apres"]]))
+    os.chmod(MON_NOM, 0o600)
+    _mot_reveil.pop("reseau", None)
+    return res
 
 
 class EcouteTelephone(SessionMicro):
@@ -7373,7 +7929,7 @@ def build_web_app():
     from aiohttp import web
 
     allowed_hosts = {f"localhost:{WEB_PORT}", f"127.0.0.1:{WEB_PORT}", f"[::1]:{WEB_PORT}"}
-    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire", "/notifs", "/icone.png", "/sw.js", "/manifest.webmanifest", "/mavoix", "/ecoute"}
+    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire", "/notifs", "/icone.png", "/sw.js", "/manifest.webmanifest", "/mavoix", "/ecoute", "/monnom", "/alertes", "/sauvegarde"}
 
     @web.middleware
     async def securite(request, handler):
@@ -7678,7 +8234,7 @@ def build_web_app():
                     n = _nombre(b["taille"]) if str(b.get("taille") or "").strip() else None
                     if b.get("sens") not in ("achat", "vente") or e <= 0 or (x is not None and x <= 0) or (n is not None and n <= 0):
                         raise ValueError
-                    nouveau_trade("Or", b["sens"], e, x, n, "lot" if n else "")
+                    nouveau_trade("Or", b["sens"], e, x, n, "lot" if n else "", str(b.get("heure") or ""))
                 elif b.get("action") == "fermer":
                     if fermer_trade(int(b["id"]), _nombre(b["sortie"])) is None:
                         raise ValueError
@@ -7691,7 +8247,7 @@ def build_web_app():
             periode = b.get("periode")
         else:
             periode = request.query.get("periode")
-        return web.json_response(bilan_trades(periode if periode in PERIODES else "semaine"))
+        return web.json_response({**bilan_trades(periode if periode in PERIODES else "semaine"), "stats": stats_trades()})
 
     async def lecon(request):
         if request.method == "POST":
@@ -7705,7 +8261,11 @@ def build_web_app():
             b = await request.json()
             action, s = b.get("action"), load_settings()
             try:
-                if action == "abonner":
+                if action == "recu":   # le téléphone confirme que la notification est arrivée
+                    if b.get("id") and b["id"] == _push_info["envoye"]:
+                        _push_info["recu"] = b["id"]
+                    return web.json_response({"ok": True})
+                if action in ("abonner", "sync"):
                     a = b.get("abonnement")
                     if not abonnement_valide(a):
                         return web.json_response({"erreur": "abonnement refusé"}, status=400)
@@ -7715,8 +8275,10 @@ def build_web_app():
                     _save(PUSH, d)
                 if action in ("abonner", "essai"):
                     n = await asyncio.to_thread(pousser, "Jarvis", "Les notifications marchent ! Je peux te prévenir ici maintenant.")
-                    return web.json_response({"ok": n > 0} if n else {"erreur": "Apple n'a pas accepté la notification. Regarde le journal de Jarvis."})
-                if action == "genre" and b.get("genre") in TYPES_NOTIFS:
+                    return web.json_response({"ok": True, "id": _push_info["envoye"]} if n else {"erreur": "Pas envoyée : " + (_push_info["erreur"] or "aucun téléphone abonné") + "."})
+                if action == "sync":
+                    pass
+                elif action == "genre" and b.get("genre") in TYPES_NOTIFS:
                     off = [g for g in s.get("notifs_off", []) if g != b["genre"]] + ([] if b.get("oui") else [b["genre"]])
                     save_settings({**s, "notifs_off": off})
                 elif action == "effacer":
@@ -7734,14 +8296,103 @@ def build_web_app():
             except Exception as exc:  # noqa: BLE001
                 return web.json_response({"erreur": str(exc)[:200]})
         s, off = load_settings(), load_settings().get("notifs_off", [])
-        cle = ""
+        cle, souci = "", _push_info["erreur"]
         if request.query.get("cle_push"):
             try:
                 cle = (await asyncio.to_thread(_cles_push))["public"]
             except Exception as exc:  # noqa: BLE001
+                souci = f"le PC n'a pas pu se préparer ({str(exc)[:120]})"
                 print(f"Notifications : {exc}", flush=True)
         return web.json_response({"messages": _load(NOTIFS, [])[::-1][:60], "genres": {k: [v, k not in off] for k, v in TYPES_NOTIFS.items()},
-                                  "abonnes": len(_load(PUSH, {}).get("abonnes", [])), "cle": cle, "telegram": telegram_actif(), "token": bool(TOKEN)})
+                                  "abonnes": len(_load(PUSH, {}).get("abonnes", [])), "cle": cle, "souci": souci, "recu": _push_info["recu"], "telegram": telegram_actif(), "token": bool(TOKEN)})
+
+    async def mon_nom(request):
+        """Apprendre « Jarvis » avec sa vraie voix. Son en POST : un « Jarvis » ; JSON : commencer ou effacer."""
+        def etat(**k):
+            import numpy as np
+
+            r = None
+            if MON_NOM.exists():
+                try:
+                    r = np.load(MON_NOM)["res"].tolist()
+                except Exception:  # noqa: BLE001
+                    pass
+            return web.json_response({"appris": MON_NOM.exists(), "res": r, "reste": NB_NOMS - len(_mes_noms), **k})
+
+        try:
+            if request.method == "GET":
+                return etat()
+            if request.content_type == "application/json":
+                action = (await request.json()).get("action")
+                _mes_noms.clear()
+                if action == "commencer":
+                    await asyncio.to_thread(preparer_nom)
+                elif action == "effacer":
+                    MON_NOM.unlink(missing_ok=True)
+                    _mot_reveil.pop("reseau", None)
+                return etat()
+            data = await request.read()
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "nom")
+                Path(path).write_bytes(data)
+                mot = _mot_seul(await asyncio.to_thread(lire_son, path))
+                if mot is None:
+                    return etat(erreur="Dis juste « Jarvis », une fois.")
+                texte = await asyncio.to_thread(transcribe, path, True)
+            if len(texte.split()) > 3:
+                return etat(erreur="J'ai entendu une phrase. Dis juste « Jarvis ».")
+            _mes_noms.append((mot, texte))
+            if len(_mes_noms) < NB_NOMS:
+                return etat()
+            noms = _mes_noms[:]
+            _mes_noms.clear()
+            r = await asyncio.to_thread(apprendre_nom, noms)
+            print(f"« Jarvis » appris : {r}", flush=True)
+            return etat(fini="erreur" not in r, **r)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Apprendre « Jarvis » : {exc}", flush=True)
+            return web.json_response({"erreur": f"Ça n'a pas marché ({str(exc)[:120]})."})
+
+    async def alertes(request):
+        """Alertes de prix de l'or."""
+        r = {}
+        if request.method == "POST":
+            b = await request.json()
+            try:
+                if b.get("action") == "ajouter":
+                    r = {"dit": await ajouter_alerte(_nombre(b["prix"]))}
+                elif b.get("action") == "supprimer":
+                    _save(ALERTES_OR, [a for a in _load(ALERTES_OR, []) if a["id"] != int(b["id"])])
+            except (KeyError, ValueError, TypeError):
+                r = {"erreur": "Vérifie le prix."}
+            except Exception:  # noqa: BLE001
+                r = {"erreur": "Je n'ai pas pu lire le prix de l'or. Réessaie."}
+        return web.json_response({"alertes": _load(ALERTES_OR, []), **r})
+
+    async def sauvegarde(request):
+        """GET : état, ou le fichier (?telecharger=1). POST JSON : maintenant ou restaurer {nom}. POST zip : restaurer ce fichier."""
+        try:
+            if request.method == "GET" and request.query.get("telecharger"):
+                return web.Response(body=await asyncio.to_thread(contenu_sauvegarde), content_type="application/zip",
+                                    headers={"Content-Disposition": f'attachment; filename="{nom_sauvegarde()}"', "Cache-Control": "no-store"})
+            r = {}
+            if request.method == "POST":
+                if request.content_type == "application/json":
+                    b = await request.json()
+                    if b.get("action") == "maintenant":
+                        await asyncio.to_thread(sauvegarder)
+                    elif b.get("action") == "restaurer":
+                        f = next((x for x in liste_sauvegardes() if x.name == b.get("nom")), None)
+                        if f is None:
+                            raise ValueError("sauvegarde introuvable")
+                        r = {"dit": await asyncio.to_thread(restaurer, f.read_bytes())}
+                else:
+                    r = {"dit": await asyncio.to_thread(restaurer, await request.read())}
+            l, info = liste_sauvegardes(), _load(ETAT_SAUVE, {})
+            return web.json_response({"liste": [x.name for x in l[:14]], "quand": l[0].stat().st_mtime if l else None,
+                                      "windows": info.get("windows", ""), "nuage": info.get("nuage", False), "souci": info.get("souci", ""), **r})
+        except Exception as exc:  # noqa: BLE001
+            return web.json_response({"erreur": f"Ça n'a pas marché ({str(exc)[:140]})."})
 
     async def ma_voix(request):
         """Apprendre, essayer ou effacer la voix du propriétaire. Son en POST : une phrase (ou ?essai=1)."""
@@ -7958,7 +8609,8 @@ def build_web_app():
                     web.get("/voix", voix), web.post("/voix", voix), web.get("/ia", ia), web.post("/ia", ia),
                     web.get("/trades", trades), web.post("/trades", trades), web.get("/lecon", lecon), web.post("/lecon", lecon),
                     web.get("/notifs", notifs), web.post("/notifs", notifs), web.get("/icone.png", fichier_appli), web.get("/sw.js", fichier_appli),
-                    web.get("/manifest.webmanifest", fichier_appli), web.get("/mavoix", ma_voix), web.post("/mavoix", ma_voix), web.post("/papier", papier), web.post("/agenda", agenda_ajout), web.post("/traduire", traduction), web.get("/ws", ws_handler), web.get("/ecoute", ecoute_telephone)])
+                    web.get("/manifest.webmanifest", fichier_appli), web.get("/mavoix", ma_voix), web.post("/mavoix", ma_voix), web.post("/papier", papier), web.post("/agenda", agenda_ajout), web.post("/traduire", traduction), web.get("/ws", ws_handler), web.get("/ecoute", ecoute_telephone), web.get("/monnom", mon_nom), web.post("/monnom", mon_nom),
+                    web.get("/alertes", alertes), web.post("/alertes", alertes), web.get("/sauvegarde", sauvegarde), web.post("/sauvegarde", sauvegarde)])
     return app
 
 
