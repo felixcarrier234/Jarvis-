@@ -73,8 +73,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2026.12.26.7"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
-NOUVEAUTES = "Dis juste « Jarvis ? » : il répond « Oui patron ? » et il t'écoute."
+VERSION = "2026.12.26.8"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Sur le cell aussi : dis « Jarvis ? » sans toucher l'écran (à allumer dans Réglages)."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -5069,6 +5069,7 @@ PAGE_AUTO = r"""<!doctype html>
   <div class="bloc texte" id="mvEcran" hidden><p class="sous" id="mvEtape"></p><p id="mvPhrase" style="font-size:20px;font-weight:600"></p><button class="grandBouton dyn" id="mvParler">Lire la phrase</button><button class="grandBouton second dyn" id="mvAnnuler">Annuler</button></div>
   <h2>Votre voix</h2>
   <div class="bloc">
+    <button class="rang" id="nomOn" aria-pressed="false"><span>Dire « Jarvis » sans toucher<small id="nomTexte">Appli ouverte à l'écran seulement</small></span><i class="bascule"></i></button>
     <button class="rang" id="conv"><span>Conversation continue<small>Jarvis réécoute après sa réponse</small></span><i class="bascule"></i></button>
   </div>
   <div class="sous" style="margin:14px 0 6px">Où êtes-vous d'habitude ?</div>
@@ -5122,11 +5123,12 @@ const libelles = { repos:'', ecoute:'Je vous écoute', suivi:'Je vous écoute en
 let CLE = new URLSearchParams(location.search).get('cle') || '';
 try { if (CLE) localStorage.setItem('jarvis-cle', CLE); else CLE = localStorage.getItem('jarvis-cle') || ''; } catch (e) {}
 let etat = 'repos', flux = null, ctx = null, analyseur = null, enreg = null, morceaux = [], minuterie = null, verrou = null;
-let niveauMicro = 0, conversation = true, vue = 'accueil', enConduite = false;
+let nomActif = false, niveauMicro = 0, conversation = true, vue = 'accueil', enConduite = false;
 const regles = { bruit: 'normal', pause: '750' };
 const garde = (cle, v) => { try { if (v === undefined) return localStorage.getItem(cle); localStorage.setItem(cle, v); } catch (e) {} return null; };
 for (const k in regles) regles[k] = garde('jarvis-' + k) || regles[k];
 try { conversation = localStorage.getItem('jarvis-auto-conv') !== 'non'; } catch (e) {}
+nomActif = garde('jarvis-nom') === 'oui';
 const lecteur = new Audio(); lecteur.playsInline = true;
 const SILENCE = 'data:audio/mpeg;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjYwLjE2LjEwMAAAAAAAAAAAAAAA//NwwAAAAAAAAAAAAEluZm8AAAAPAAAABgAAAykAWlpaWlpaWlpaWlpaWlpaWnt7e3t7e3t7e3t7e3t7e3t7nJycnJycnJycnJycnJycnL29vb29vb29vb29vb29vb293t7e3t7e3t7e3t7e3t7e3t7/////////////////////AAAAAExhdmM2MC4zMQAAAAAAAAAAAAAAACQCowAAAAAAAAMpso+sIAAAAAAAAAAAAAAAAAD/80DEAAAAA0gAAAAATEFNRTMuMTAwVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQsRbAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQMSkAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NCxKMAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NAxKQAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/80LEowAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU=';
 const entetes = extra => Object.assign({ 'X-Jarvis': '1', 'X-Jarvis-Cle': CLE }, extra || {});
@@ -5195,7 +5197,8 @@ setInterval(horloge, 1000); horloge();
 function majClasses() { document.body.className = etat + (vue === 'discussion' && !sujetOuvert ? ' discussion' : ''); }
 function changeEtat(v) { etat = v; majClasses(); $('statut').textContent = libelles[v] || ''; $('barre').hidden = v === 'repos';
   if (v === 'ecoute' || v === 'suivi') $('transcription').textContent = '';
-  if (enConduite) $('cTexte').textContent = libelles[v] || 'Touchez le cercle et parlez';
+  if (enConduite) $('cTexte').textContent = libelles[v] || invite();
+  if (v === 'repos') nomPret();
   $('reacteur').setAttribute('aria-label', v === 'ecoute' || v === 'suivi' ? 'Envoyer ma question' : v === 'parle' ? 'Couper Jarvis' : 'Parler à Jarvis');
   if ((v === 'repos' || v === 'erreur') && !sujetOuvert) finCarte(); }
 let fil = []; try { fil = JSON.parse(garde('jarvis-fil') || '[]'); } catch (e) {}
@@ -5316,15 +5319,15 @@ async function garderEcranAllume() {
 async function preparer(micro = true) {
   // Pendant un toucher (règle de Safari pour le son et le micro).
   if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
-  if (ctx.state === 'suspended') await ctx.resume();
+  if (ctx.state !== 'running') await ctx.resume();
   if (micro && flux && !flux.getAudioTracks().some(t => t.readyState === 'live')) flux = null;   // iPhone a coupé le micro (appel, veille)
   if (!lecteur.dataset.ok) { lecteur.src = SILENCE; try { await lecteur.play(); } catch (e) {} lecteur.dataset.ok = '1'; }
   if (micro && !flux) {
     flux = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
     analyseur = ctx.createAnalyser(); analyseur.fftSize = 1024;
-    ctx.createMediaStreamSource(flux).connect(analyseur);
+    source = ctx.createMediaStreamSource(flux); source.connect(analyseur);
   }
-  if (enConduite) garderEcranAllume();
+  if (enConduite || nomActif) garderEcranAllume();
 }
 function typeAudio() {
   for (const t of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'])
@@ -5335,14 +5338,14 @@ function niveau() {
   const d = new Uint8Array(analyseur.fftSize); analyseur.getByteTimeDomainData(d);
   let s = 0; for (const v of d) { const x = (v - 128) / 128; s += x * x; } return Math.sqrt(s / d.length);
 }
-let traduit = null;   // { de, vers } quand on parle au traducteur
-function ecouter(suivi = false) {
+let source = null, traduit = null;   // { de, vers } quand on parle au traducteur
+function ecouter(suivi = false, sansBip = false) {
   finTest(); clearInterval(minuterie); morceaux = [];
   const type = typeAudio(), monEnreg = new MediaRecorder(flux, Object.assign({ audioBitsPerSecond: 96000 }, type ? { mimeType: type } : {}));
   enreg = monEnreg; monEnreg.ondataavailable = e => { if (e.data.size && enreg === monEnreg) morceaux.push(e.data); };
   monEnreg.onstop = () => { if (enreg === monEnreg) envoyerAudio(); };
   monEnreg.start(250); changeEtat(suivi ? 'suivi' : 'ecoute');
-  if (!suivi) { bip(); fetch('/reveil', { method: 'POST', headers: entetes(), credentials: 'same-origin' }).catch(() => {}); }
+  if (!suivi) { if (!sansBip) bip(); fetch('/reveil', { method: 'POST', headers: entetes(), credentials: 'same-origin' }).catch(() => {}); }
   // Bruit de fond = les moments les plus calmes des 3 dernières secondes : ni le bip ni la voix ne le faussent.
   const [mini, facteur] = { calme: [0.007, 2.2], normal: [0.012, 2.4], bruyant: [0.02, 2] }[regles.bruit] || [0.012, 2.4], pause = Number(regles.pause) || 750;
   let recents = [], parle = 0, dernierSon = 0; const debut = Date.now();
@@ -5414,11 +5417,11 @@ async function envoyerAudio() {
     if (d.question) setTimeout(chargerInfos, 1500);
   } catch (e) { if (monJeton === jeton) echec(e); }
 }
-async function demander(texte) {
+async function demander(texte, parlee = false) {
   const monJeton = ++jeton;
   try { await preparer(false); arreterSon(); changeEtat('pense');
     await lireFlux(await fetch('/ecrire-flux', { method: 'POST', headers: entetes({ 'Content-Type': 'application/json' }), body: JSON.stringify({ texte }), credentials: 'same-origin' }), monJeton);
-    if (monJeton === jeton) changeEtat('repos');
+    if (monJeton === jeton) { if (parlee && conversation) ecouter(true); else changeEtat('repos'); }
   } catch (e) { if (monJeton === jeton) echec(e); }
 }
 function echec(e) { const m = 'Jarvis ne répond pas. Le PC est-il allumé ?'; bulle(m + ' (' + e.message + ')', 'erreur'); setTimeout(() => { $('transcription').textContent = m; }); liaison(false); changeEtat('erreur'); setTimeout(() => etat === 'erreur' && changeEtat('repos'), 4000); }
@@ -5659,9 +5662,67 @@ $('testMicro').onclick = async () => { if (essai) { finTest(); return; } if (eta
   } catch (e) { toast('Micro refusé. Allez dans Réglages → Safari → Micro → Autoriser.'); } };
 let effacerPret = 0; $('effacer').onclick = () => { if (Date.now() - effacerPret > 4000) { effacerPret = Date.now(); toast('Touchez encore pour effacer'); return; } effacerPret = 0; fil = []; garderFil(); $('journal').innerHTML = ''; toast('Discussion effacée'); };
 
+/* ---------- « Jarvis ? » sans toucher (appli ouverte à l'écran) ---------- */
+let prise = null, sNom = null, tNom = null, nomEssais = 0, nomOuvert = false, nomLance = false;
+const CAPTEUR = `class C extends AudioWorkletProcessor { process(e) { const c = e[0][0]; if (c) this.port.postMessage(c.slice(0)); return true; } } registerProcessor('capteur', C);`;
+function invite() { return nomOuvert ? 'Dites « Jarvis » ou touchez le cercle' : 'Touchez le cercle et parlez'; }
+function nomEtat() { $('nomOn').setAttribute('aria-pressed', nomActif);
+  $('nomTexte').textContent = !nomActif ? 'Appli ouverte à l\'écran seulement' : nomOuvert ? 'Actif : dites « Jarvis ? »' : nomLance ? 'Connexion au PC…' : 'Touchez l\'écran une fois pour démarrer';
+  if (enConduite && etat === 'repos') $('cTexte').textContent = invite(); }
+function nomPret() { recu = []; avant = []; calme = 99; saute = 0; fondNom = 0.01; if (sNom && sNom.readyState === 1) sNom.send('{"t":"pret"}'); }
+let recu = [], position = 0, somme = 0, compte = 0, avant = [], calme = 99, saute = 0, fondNom = 0.01;
+function nomSon(c) {   // micro → 16 kHz, 8 bits ; le silence n'est pas envoyé (données cellulaires)
+  if (!nomOuvert || etat !== 'repos' || essai || !sNom || sNom.readyState !== 1) return;
+  const pas = ctx.sampleRate / 16000;
+  for (const v of c) { somme += v; compte++; position++; if (position >= pas) { position -= pas; recu.push(somme / compte); somme = compte = 0; } }
+  while (recu.length >= 1280) {
+    const t = recu.splice(0, 1280), o = new Uint8Array(1280); let e = 0;
+    for (let i = 0; i < 1280; i++) { const x = Math.max(-1, Math.min(1, t[i])); e += x * x; o[i] = Math.round((Math.sign(x) * Math.log(1 + 255 * Math.abs(x)) / Math.log(256) + 1) * 127.5); }
+    e = Math.sqrt(e / 1280); fondNom = e < fondNom ? e : Math.min(0.05, fondNom * 1.01 + 0.00001);
+    if (e > Math.max(0.006, fondNom * 1.8)) calme = 0; else calme++;
+    if (calme > 22) { avant.push(o); if (avant.length > 8) { avant.shift(); saute++; } continue; }
+    if (sNom.bufferedAmount > 60000) { avant = []; saute++; continue; }   // réseau trop lent : on saute
+    if (saute) { sNom.send(JSON.stringify({ t: 'vide', n: saute })); saute = 0; }
+    for (const a of avant) sNom.send(a); avant = []; sNom.send(o);
+  }
+}
+async function nomDemarrer() {   // pendant un toucher la première fois (règle de l'iPhone)
+  if (!nomActif || nomLance || document.hidden) return; nomLance = true;
+  try { await preparer(); if (!nomActif || document.hidden) { nomLance = false; return; }
+    if (prise) { try { prise.disconnect(); } catch (e) {} }
+    flux.getAudioTracks()[0].onended = () => { if (nomActif) nomArreter(); };   // appel reçu : un toucher repart l'écoute
+    if (ctx.audioWorklet) { if (!ctx._capteur) { const u = URL.createObjectURL(new Blob([CAPTEUR], { type: 'text/javascript' })); await ctx.audioWorklet.addModule(u); ctx._capteur = true; }
+      prise = new AudioWorkletNode(ctx, 'capteur', { numberOfOutputs: 1 }); prise.port.onmessage = e => nomSon(e.data); }
+    else { prise = ctx.createScriptProcessor(2048, 1, 1); prise.onaudioprocess = e => nomSon(e.inputBuffer.getChannelData(0).slice(0)); }
+    const muet = ctx.createGain(); muet.gain.value = 0; source.connect(prise); prise.connect(muet); muet.connect(ctx.destination);
+    nomBrancher();
+  } catch (e) { nomLance = false; if (e && e.name === 'NotAllowedError') { nomRegler(false); toast('Micro refusé. Allez dans Réglages → Safari → Micro → Autoriser.'); } }
+  nomEtat();
+}
+function nomBrancher() { clearTimeout(tNom); if (!nomActif || !nomLance || (sNom && sNom.readyState < 2)) return;
+  const w = sNom = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ecoute' + (CLE ? '?cle=' + encodeURIComponent(CLE) : '')); w.binaryType = 'arraybuffer';
+  w.onmessage = async m => { if (w !== sNom) return; const d = JSON.parse(m.data);
+    if (d.t === 'pret') { if (!d.ok) { toast('Le PC n\'a pas l\'outil pour reconnaître « Jarvis »'); nomRegler(false); return; } nomEssais = 0; nomOuvert = true; nomPret(); nomEtat(); return; }
+    if (etat !== 'repos') return;
+    if (d.t === 'appel') { const j = ++jeton; bulle(d.texte, 'jarvis'); changeEtat('parle'); $('transcription').textContent = d.texte; if (enConduite) $('cTexte').textContent = d.texte;
+      await dire(d.texte, d.audio, true); if (j !== jeton) return; try { await preparer(); ecouter(false, true); } catch (e) { changeEtat('repos'); } }
+    else if (d.t === 'question') demander(d.v, true);
+    else if (d.t === 'inconnu') toast('Voix inconnue : Jarvis n\'a pas répondu'); };
+  w.onclose = () => { if (w !== sNom) return; sNom = null; nomOuvert = false; nomEtat(); if (nomActif && nomLance) tNom = setTimeout(nomBrancher, Math.min(30000, 1500 * 2 ** nomEssais++)); };
+}
+function nomArreter() { clearTimeout(tNom); nomLance = nomOuvert = false; const w = sNom; sNom = null; if (w) w.close(); if (prise) { try { source.disconnect(prise); prise.disconnect(); } catch (e) {} prise = null; }
+  if (flux && etat === 'repos') { flux.getTracks().forEach(t => t.stop()); flux = null; }   // le micro se ferme pour vrai
+  if (!enConduite && verrou) { verrou.release().catch(() => {}); verrou = null; } nomEtat(); }
+function nomRegler(oui) { nomActif = oui; garde('jarvis-nom', oui ? 'oui' : 'non'); if (oui) nomDemarrer(); else nomArreter(); nomEtat(); }
+$('nomOn').onclick = () => nomRegler(!nomActif);
+document.addEventListener('click', e => { if (nomActif && !nomLance && !(e.target.closest && e.target.closest('#nomOn, #reacteur'))) nomDemarrer(); });
+document.addEventListener('visibilitychange', () => { if (!nomActif) return; if (document.hidden) nomArreter(); else if (ctx) { nomDemarrer();
+  setTimeout(() => { if (nomLance && !nomOuvert && ctx.state !== 'running') { nomLance = false; nomEtat(); } }, 1500); } });   // l'iPhone exige parfois un toucher au retour
+nomEtat();
+
 /* ---------- Mode conduite ---------- */
 function conduire(oui) { enConduite = oui; $('conduite').hidden = !oui; $(oui ? 'placeConduite' : 'placeNav').appendChild($('reacteur')); taille();
-  if (oui) { if (sujetOuvert) fermerSujet(false); garderEcranAllume(); $('cTexte').textContent = libelles[etat] || 'Touchez le cercle et parlez'; } else if (verrou) { verrou.release().catch(() => {}); verrou = null; } }
+  if (oui) { if (sujetOuvert) fermerSujet(false); garderEcranAllume(); $('cTexte').textContent = libelles[etat] || invite(); } else if (verrou && !nomActif) { verrou.release().catch(() => {}); verrou = null; } }
 $('bConduite').onclick = () => conduire(true); $('cQuitter').onclick = () => conduire(false);
 document.querySelectorAll('[data-dire]').forEach(b => b.onclick = () => { if (etat !== 'pense') demander(b.dataset.dire); });
 majConv(); majRegles(); majOnglets(); cadrer(); taille();
@@ -6100,6 +6161,7 @@ class SessionMicro:
     puis répond à voix haute sur l'ordinateur."""
 
     TRAME = 1280  # 80 ms à 16 kHz
+    tel = False   # True pour l'appli du téléphone (EcouteTelephone)
 
     def __init__(self, ws):
         self.ws = ws
@@ -6174,11 +6236,17 @@ class SessionMicro:
                     await self.envoyer({"t": "niveau", "v": round(min(1.0, rms / 6000), 3)})
                 await self.trame(x, rms)
 
+    def maintenant(self) -> float:
+        return time.time()
+
+    async def montrer(self, v: str) -> None:
+        await changer_etat(v)
+
     # --- logique ---
     async def trame(self, x, rms: float) -> None:
         if _jeu["actif"]:
             return  # pendant un jeu, on n'écoute pas le micro de la page (moins de processeur)
-        now = time.time()
+        now = self.maintenant()
         if self.mode in ("veille", "suivi"):
             self.fond = rms if rms < self.fond else self.fond * 0.995 + rms * 0.005
         if self.mains_libres:
@@ -6192,14 +6260,15 @@ class SessionMicro:
                 self.forces = [*self.forces[-17:], rms]
                 peut = now > self.wake_pause and now > _nom["jusqua"]
                 libre = self.mode in ("veille", "suivi")
-                sur = hey > 0.5 and (libre or (self.mode == "traitement" and _etat["v"] == "parle"))
+                sur = hey > 0.5 and (libre or (self.mode == "traitement" and not self.tel and _etat["v"] == "parle"))
                 if peut and (sur or (mot > 0.6 and libre and self.debut_calme())):
                     self.wake_pause = now + (2.5 if sur else 0.6)
                     if now - _nom["reveil"] < 1.5:
                         return  # une autre page Jarvis ouverte s'en occupe déjà
                     _nom["reveil"] = now
                     if sur:
-                        stop_pc_voice()
+                        if not self.tel:
+                            stop_pc_voice()
                         for t in list(self.taches):
                             t.cancel()
                         await self.commencer_capture()
@@ -6230,7 +6299,7 @@ class SessionMicro:
             await self.lancer(self.verifier_suite(bytes(self.audio), doute))
         if self.mode == "suivi" and now > self.cooldown:
             self.mode = "veille"
-            await changer_etat("repos")
+            await self.montrer("repos")
         if self.mode in ("capture", "suivi"):
             seuil = max(600.0, self.fond * 3)
             if self.mode == "suivi":
@@ -6239,7 +6308,7 @@ class SessionMicro:
                     self.audio = bytearray()
                     self.parle, self.t_debut = False, now
                     reveiller()
-                    await changer_etat("ecoute")
+                    await self.montrer("ecoute")
                 else:
                     return
             self.audio += x.tobytes()
@@ -6252,7 +6321,7 @@ class SessionMicro:
             rien = not self.parle and now - self.t_debut > 7
             if rien:
                 self.mode = "veille"
-                await changer_etat("repos")
+                await self.montrer("repos")
             elif fin_phrase or trop_long:
                 self.mode = "traitement"
                 await self.lancer(self.traiter_audio(bytes(self.audio)))
@@ -6291,7 +6360,7 @@ class SessionMicro:
         texte = await self.confirme(pcm, doute) if doute else ""
         if texte is None:
             self.mode = "veille"
-            await changer_etat("repos")
+            await self.montrer("repos")
             return
         question = NOM_DEBUT.sub("", texte) if NOM_DEBUT.search(texte) else ""
         if len(question.split()) >= 2:
@@ -6303,10 +6372,10 @@ class SessionMicro:
         oui = await self.confirme(pcm, doute) is not None
         if self.mode == "capture":
             if oui:
-                await changer_etat("ecoute")
+                await self.montrer("ecoute")
             else:
                 self.mode = "veille"   # la télé ou une conversation : on oublie
-                await changer_etat("repos")
+                await self.montrer("repos")
         elif not oui:
             self.annuler = True
 
@@ -6323,9 +6392,9 @@ class SessionMicro:
     async def commencer_capture(self) -> None:
         self.mode, self.appel, self.doute, self.annuler = "capture", 0.0, None, False
         self.audio = bytearray()
-        self.parle, self.t_debut = False, time.time()
+        self.parle, self.t_debut = False, self.maintenant()
         reveiller()  # si l'IA s'était endormie, elle se réveille pendant qu'on parle
-        await changer_etat("ecoute")
+        await self.montrer("ecoute")
         await self.envoyer({"t": "reveil"})
 
     async def traiter_audio(self, pcm: bytes) -> None:
@@ -7185,6 +7254,100 @@ def entendre_jarvis(m) -> float:
         return 0.0
 
 
+class EcouteTelephone(SessionMicro):
+    """L'appli du téléphone, ouverte à l'écran : elle envoie le son du micro et on guette « Jarvis ».
+    Tout ce qui est dit et montré reste sur le téléphone, jamais sur l'ordinateur."""
+
+    tel = True
+
+    def __init__(self, ws):
+        super().__init__(ws)
+        self.debut, self.n = time.time(), 0
+        self.reste = b""
+
+    def maintenant(self) -> float:
+        # L'heure du son, pas celle de son arrivée : sur le réseau cellulaire, il arrive par paquets.
+        return self.debut + self.n * 0.08
+
+    async def montrer(self, v: str) -> None:
+        pass
+
+    def pret(self) -> None:
+        """Le téléphone est revenu au repos : on recommence à guetter (en oubliant le « Jarvis » d'avant)."""
+        self.debut, self.n, self.reste = time.time(), 0, b""
+        self.mode, self.appel, self.doute, self.annuler = "veille", 0.0, None, False
+        self.recent, self.forces, self.audio = [], [], bytearray()
+        self.wake_pause = self.debut + 1.5
+
+    async def recevoir(self, data: bytes) -> None:
+        """Son compressé (loi µ, 8 bits, 16 kHz)."""
+        import numpy as np
+
+        if len(data) > 64000:
+            return
+        self.reste += data
+        while len(self.reste) >= self.TRAME:
+            u, self.reste = self.reste[:self.TRAME], self.reste[self.TRAME:]
+            v = np.frombuffer(u, dtype=np.uint8).astype(np.float32) / 127.5 - 1
+            x = (np.sign(v) * (np.power(256.0, np.abs(v)) - 1) / 255 * 32767).astype(np.int16)
+            await self.une_trame(x)
+
+    async def silence_saute(self, n: int) -> None:
+        """Le téléphone n'envoie pas le silence (données cellulaires) : on remet un peu de calme à la place."""
+        import numpy as np
+
+        self.reste = b""
+        for _ in range(max(0, min(n, 20))):
+            await self.une_trame(np.random.default_rng().normal(0, 12, self.TRAME).astype(np.int16))
+
+    async def une_trame(self, x) -> None:
+        import numpy as np
+
+        self.n += 1
+        await self.trame(x, float(np.sqrt(np.mean(x.astype(np.float32) ** 2))))
+
+    async def oui_patron(self) -> None:
+        self.mode = "pause"   # le téléphone répond et enregistre la question lui-même
+        await self.envoyer({"t": "appel", "texte": OUI_PATRON, "audio": await tts_base64(OUI_PATRON)})
+
+    async def traiter_texte(self, question: str, ecoute: float = 0.0) -> None:
+        self.mode = "pause"
+        await self.envoyer({"t": "question", "v": question})
+
+    async def traiter_audio(self, pcm: bytes) -> None:
+        import wave
+
+        import numpy as np
+
+        await self.envoyer({"t": "pense"})
+        x = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = os.path.join(tmp, "phrase.wav")
+                with wave.open(path, "wb") as w:
+                    w.setnchannels(1)
+                    w.setsampwidth(2)
+                    w.setframerate(16000)
+                    w.writeframes(pcm)
+                texte, refus = await asyncio.gather(asyncio.to_thread(transcribe, path, True, _vocabulaire()),
+                                                    asyncio.to_thread(voix_refusee, x, "cell"))
+        except Exception as exc:  # noqa: BLE001
+            print(f"Écoute du téléphone : {exc}", flush=True)
+            texte, refus = "", False
+        doute, self.doute, annuler, self.annuler = self.doute, None, self.annuler, False
+        question = NOM_DEBUT.sub("", texte or "")
+        if annuler or (doute and not nom_entendu(texte or "", doute)) or (not question and not NOM_DEBUT.search(texte or "")):
+            self.mode = "veille"
+            await self.envoyer({"t": "rien"})
+        elif refus:
+            self.mode = "veille"
+            await self.envoyer({"t": "inconnu"})
+        elif question:
+            await self.traiter_texte(question)
+        else:
+            await self.oui_patron()
+
+
 def charger_mot_reveil():
     """Modèle « Hey Jarvis » (openWakeWord), un par page. False s'il n'est pas installé."""
     if _mot_reveil.get("absent"):
@@ -7210,7 +7373,7 @@ def build_web_app():
     from aiohttp import web
 
     allowed_hosts = {f"localhost:{WEB_PORT}", f"127.0.0.1:{WEB_PORT}", f"[::1]:{WEB_PORT}"}
-    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire", "/notifs", "/icone.png", "/sw.js", "/manifest.webmanifest", "/mavoix"}
+    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire", "/notifs", "/icone.png", "/sw.js", "/manifest.webmanifest", "/mavoix", "/ecoute"}
 
     @web.middleware
     async def securite(request, handler):
@@ -7762,6 +7925,32 @@ def build_web_app():
             await session.arreter_flux()
         return ws
 
+    async def ecoute_telephone(request):
+        """Micro de l'appli du téléphone (option « Dire Jarvis sans toucher »)."""
+        ws = web.WebSocketResponse(heartbeat=25, max_msg_size=256 * 1024)
+        await ws.prepare(request)
+        session = EcouteTelephone(ws)
+        session.wake = await asyncio.to_thread(charger_mot_reveil)
+        await ws.send_json({"t": "pret", "ok": session.wake is not False})
+        session.pret()
+        try:
+            async for msg in ws:
+                if msg.type == web.WSMsgType.BINARY:
+                    await session.recevoir(msg.data)
+                elif msg.type == web.WSMsgType.TEXT:
+                    try:
+                        d = json.loads(msg.data)
+                        if d.get("t") == "pret":
+                            session.pret()
+                        elif d.get("t") == "vide":
+                            await session.silence_saute(int(d.get("n") or 0))
+                    except (ValueError, TypeError, AttributeError):
+                        pass
+        finally:
+            for t in list(session.taches):
+                t.cancel()
+        return ws
+
     app.add_routes([web.get("/", index), web.get("/auto", page_auto), web.post("/parler", parler), web.post("/ecrire", ecrire),
                     web.post("/recap", recap), web.get("/infos", infos), web.get("/photos", photos), web.get("/routine", routine_texte_tel),
                     web.post("/parler-flux", parler_flux), web.post("/ecrire-flux", ecrire_flux), web.post("/stop", stop), web.post("/reveil", reveil),
@@ -7769,7 +7958,7 @@ def build_web_app():
                     web.get("/voix", voix), web.post("/voix", voix), web.get("/ia", ia), web.post("/ia", ia),
                     web.get("/trades", trades), web.post("/trades", trades), web.get("/lecon", lecon), web.post("/lecon", lecon),
                     web.get("/notifs", notifs), web.post("/notifs", notifs), web.get("/icone.png", fichier_appli), web.get("/sw.js", fichier_appli),
-                    web.get("/manifest.webmanifest", fichier_appli), web.get("/mavoix", ma_voix), web.post("/mavoix", ma_voix), web.post("/papier", papier), web.post("/agenda", agenda_ajout), web.post("/traduire", traduction), web.get("/ws", ws_handler)])
+                    web.get("/manifest.webmanifest", fichier_appli), web.get("/mavoix", ma_voix), web.post("/mavoix", ma_voix), web.post("/papier", papier), web.post("/agenda", agenda_ajout), web.post("/traduire", traduction), web.get("/ws", ws_handler), web.get("/ecoute", ecoute_telephone)])
     return app
 
 
