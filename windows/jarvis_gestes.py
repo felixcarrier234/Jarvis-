@@ -30,7 +30,7 @@ import sys
 import threading
 import time
 
-VERSION = "2026.12.27.1"
+VERSION = "2026.12.27.2"
 
 MARGE = 0.22          # bord de l'image qu'on n'a pas besoin d'atteindre pour aller au bord de l'ecran
 PINCE_ON, PINCE_OFF = 0.30, 0.43   # distance pouce-doigt / taille de la main
@@ -858,8 +858,8 @@ def lancer():
     fichier, relance = os.path.abspath(__file__), False
     date, prochain = os.path.getmtime(fichier), time.time() + 3
     try:
-        with mp.solutions.hands.Hands(max_num_hands=2, model_complexity=0, min_detection_confidence=0.7,
-                                      min_tracking_confidence=0.6) as detecteur:
+        with mp.solutions.hands.Hands(max_num_hands=2, model_complexity=0, min_detection_confidence=0.5,
+                                      min_tracking_confidence=0.5) as detecteur:
             while True:
                 ok, image = cam.read()
                 if not ok:
@@ -901,6 +901,7 @@ def lancer():
                 cv2.putText(image, NOMS.get(etat, etat), (12, 32), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 216, 63), 2)
                 if gestes.clac and time.time() - gestes.clac.quand < 0.6:
                     cv2.putText(image, "CLAC", (l - 110, 32), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
+                cv2.putText(image, f"MAINS : {len(vues)}   v{VERSION[8:]}", (12, 64), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (120, 255, 120), 2)
                 if gestes.clac:              # barre du micro : elle doit bouger quand on tape des mains
                     muet = gestes.clac.muet(time.time())
                     cv2.rectangle(image, (l - 22, h - 12 - int(min(1, gestes.clac.niveau * 4) ** 0.5 * (h - 80))), (l - 10, h - 12), (120, 255, 120), -1)

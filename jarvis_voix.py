@@ -42,6 +42,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 from collections import defaultdict, deque
@@ -73,8 +74,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2026.12.27.6"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
-NOUVEAUTES = "Gestes : deux mains, zoom, fenêtres, musique et volume, curseur plus précis, claquements mieux entendus."
+VERSION = "2026.12.27.7"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Gestes : la deuxième main est mieux vue, et la petite fenêtre affiche combien de mains elle voit."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -9930,6 +9931,18 @@ def maj_gestes() -> bool:
     return True
 
 
+def rattraper_gestes() -> None:
+    """Au démarrage : si les gestes n'ont pas suivi la dernière mise à jour, on réessaie."""
+    for attente in (5, 60, 600):
+        time.sleep(attente)
+        try:
+            if maj_gestes():
+                print("🖐️ Gestes mis à jour.", flush=True)
+            return
+        except Exception as exc:  # noqa: BLE001
+            print(f"Gestes : pas mis à jour ({exc})", flush=True)
+
+
 def surveiller_demarrage() -> None:
     """Si une mise à jour plante deux fois au démarrage, on remet l'ancienne version."""
     essai = _load(MAJ_ESSAI, None)
@@ -10106,6 +10119,7 @@ def main() -> None:
         tasks.append(asyncio.create_task(demarrage_reussi()))
         tasks.append(asyncio.create_task(watcher(app)))
         await start_web()
+        threading.Thread(target=rattraper_gestes, daemon=True).start()
         tasks.append(asyncio.create_task(anti_veille()))
         tasks.append(asyncio.create_task(prechauffer()))
         if load_settings().get("pc_voice") and load_settings().get("son_demarrage", True):
