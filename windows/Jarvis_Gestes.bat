@@ -1,5 +1,5 @@
 @echo off
-title Jarvis Gestes
+title Lancement des gestes
 set "D=%PUBLIC%\JarvisGestes"
 set "UV_CACHE_DIR=%D%\cache"
 set "UV_PYTHON_INSTALL_DIR=%D%\python"
@@ -19,9 +19,11 @@ if not exist "%D%\uv.exe" (
 "%D%\uv.exe" pip install --python "%D%\env\Scripts\python.exe" mediapipe==0.10.21 msvc-runtime || goto erreur
 echo ok>"%D%\pret.txt"
 :lancer
+rem Fermer les gestes deja ouverts, puis lancer la version installee (Jarvis la met a jour tout seul).
+powershell -NoProfile -Command "Get-Process python,pythonw -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*\JarvisGestes\*' } | Stop-Process -Force"
+timeout /t 2 /nobreak >nul
 cd /d "%D%"
-"%D%\env\Scripts\python.exe" jarvis_gestes.py
-if errorlevel 1 goto fin
+start "" "%D%\env\Scripts\pythonw.exe" jarvis_gestes.py
 exit /b
 :erreur
 echo.
