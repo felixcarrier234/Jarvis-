@@ -73,8 +73,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2026.12.27.2"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
-NOUVEAUTES = "Dépenses, habitudes, mode concentration, personnalité au choix, et Jarvis peut regarder ton écran."
+VERSION = "2026.12.27.3"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Corrigé : Jarvis ne répondait plus à son nom sur le cell."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -6122,7 +6122,7 @@ function corriger(texte) { if (sujetOuvert) { $('sTexte').value = texte; $('sTex
 fil.forEach(([t, q]) => bulle(t, q, true));
 let tToast; function toast(t) { $('toast').textContent = t; $('toast').classList.add('la'); clearTimeout(tToast); tToast = setTimeout(() => $('toast').classList.remove('la'), 2600); }
 function majConv() { $('conv').setAttribute('aria-pressed', conversation); }
-function liaison(ok, ms) { $('point').className = 'point ' + (ok ? 'ok' : 'ko'); $('liaison').textContent = ok ? 'PC connecté' : 'PC injoignable';
+function liaison(ok, ms) { enLigne = ok; pilule();
   if (ms != null) $('ping').textContent = ms + ' ms'; }
 
 /* ---------- Hauteur de l'écran ---------- */
@@ -6699,10 +6699,19 @@ const CAPTEUR = `class C extends AudioWorkletProcessor { process(e) { const c = 
 function invite() { return nomOuvert ? 'Dites « Jarvis » ou touchez le cercle' : 'Touchez le cercle et parlez'; }
 function nomEtat() { $('nomOn').setAttribute('aria-pressed', nomActif);
   $('nomTexte').textContent = !nomActif ? 'Appli ouverte à l\'écran seulement' : nomOuvert ? 'Actif : dites « Jarvis ? »' : nomLance ? 'Connexion au PC…' : 'Touchez l\'écran une fois pour démarrer';
-  if (enConduite && etat === 'repos') $('cTexte').textContent = invite(); }
-function nomPret() { recu = []; avant = []; calme = 99; saute = 0; fondNom = 0.01; if (sNom && sNom.readyState === 1) sNom.send('{"t":"pret"}'); }
+  if (nomActif && nomOuvert && nomJeu) $('nomTexte').textContent = 'En pause : mode jeu sur le PC'; else if (nomActif && nomOuvert && nomDit) $('nomTexte').textContent = nomDit;
+  if (enConduite && etat === 'repos') $('cTexte').textContent = invite(); pilule(); }
+let nomJeu = false, nomDit = '', dernierSonNom = 0, dernierPong = 0, enLigne = true;
+function pilule() { const p = !enLigne ? 'PC injoignable' : !nomActif ? 'PC connecté' : nomOuvert ? (nomJeu ? 'Pause : mode jeu' : 'Dites « Jarvis »') : nomLance ? 'Connexion…' : 'Touchez pour l\'écoute'; $('liaison').textContent = p; $('point').className = 'point ' + (enLigne && (!nomActif || (nomOuvert && !nomJeu)) ? 'ok' : 'ko'); }
+// Toutes les 5 s : le PC répond-il encore ? le micro donne-t-il encore du son ? Sinon on repart.
+setInterval(() => { if (!nomActif || !nomLance || document.hidden) return; const t = Date.now();
+  if (sNom && sNom.readyState === 1) { if (dernierPong && t - dernierPong > 16000) { const w = sNom; sNom = null; nomOuvert = false; try { w.close(); } catch (e) {} nomEssais = 0; nomEtat(); nomBrancher(); return; } sNom.send('{"t":"ping"}'); }
+  if (nomOuvert && etat === 'repos' && !naActif && dernierSonNom && t - dernierSonNom > 6000) { nomArreter(); nomDemarrer(); setTimeout(nomBloque, 2000); } }, 5000);
+function nomBloque() { if (nomLance && !nomOuvert && (!ctx || ctx.state !== 'running' || !flux)) { nomLance = false; nomEtat(); } }
+function nomPret() { if (nomActif && !nomLance && flux && ctx && ctx.state === 'running') nomDemarrer(); recu = []; avant = []; calme = 99; saute = 0; fondNom = 0.01; if (sNom && sNom.readyState === 1) sNom.send('{"t":"pret"}'); }
 let recu = [], position = 0, somme = 0, compte = 0, avant = [], calme = 99, saute = 0, fondNom = 0.01;
 function nomSon(c) {   // micro → 16 kHz, 8 bits ; le silence n'est pas envoyé (données cellulaires)
+  dernierSonNom = Date.now();
   if (!nomOuvert || etat !== 'repos' || essai || naActif || !sNom || sNom.readyState !== 1) return;
   const pas = ctx.sampleRate / 16000;
   for (const v of c) { somme += v; compte++; position++; if (position >= pas) { position -= pas; recu.push(somme / compte); somme = compte = 0; } }
@@ -6733,7 +6742,10 @@ async function nomDemarrer() {   // pendant un toucher la première fois (règle
 function nomBrancher() { clearTimeout(tNom); if (!nomActif || !nomLance || (sNom && sNom.readyState < 2)) return;
   const w = sNom = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ecoute' + (CLE ? '?cle=' + encodeURIComponent(CLE) : '')); w.binaryType = 'arraybuffer';
   w.onmessage = async m => { if (w !== sNom) return; const d = JSON.parse(m.data);
-    if (d.t === 'pret') { if (!d.ok) { toast('Le PC n\'a pas l\'outil pour reconnaître « Jarvis »'); nomRegler(false); return; } nomEssais = 0; nomOuvert = true; nomPret(); nomEtat(); return; }
+    if (d.t === 'pret') { if (!d.ok) { toast('Le PC n\'a pas l\'outil pour reconnaître « Jarvis »'); nomRegler(false); return; } nomEssais = 0; nomOuvert = true; dernierPong = dernierSonNom = Date.now(); nomPret(); nomEtat(); return; }
+    if (d.t === 'pong') { dernierPong = Date.now(); return; }
+    if (d.t === 'jeu') { nomJeu = d.v; nomEtat(); return; }
+    if (d.t === 'entendu') { nomDit = d.oui ? '' : `J'ai entendu « ${d.v || '…'} »`; nomEtat(); return; }
     if (etat !== 'repos') return;
     if (d.t === 'appel') { const j = ++jeton; bulle(d.texte, 'jarvis'); changeEtat('parle'); $('transcription').textContent = d.texte; if (enConduite) $('cTexte').textContent = d.texte;
       await dire(d.texte, d.audio, true); if (j !== jeton) return; try { await preparer(); ecouter(false, true); } catch (e) { changeEtat('repos'); } }
@@ -6746,9 +6758,9 @@ function nomArreter() { clearTimeout(tNom); nomLance = nomOuvert = false; const 
   if (!enConduite && verrou) { verrou.release().catch(() => {}); verrou = null; } nomEtat(); }
 function nomRegler(oui) { nomActif = oui; garde('jarvis-nom', oui ? 'oui' : 'non'); if (oui) nomDemarrer(); else nomArreter(); nomEtat(); }
 $('nomOn').onclick = () => nomRegler(!nomActif);
-document.addEventListener('click', e => { if (nomActif && !nomLance && !(e.target.closest && e.target.closest('#nomOn, #reacteur'))) nomDemarrer(); });
+for (const ev of ['touchend', 'click']) document.addEventListener(ev, e => { if (nomActif && !nomLance && !(e.target.closest && e.target.closest('#nomOn, #reacteur'))) { nomDemarrer(); setTimeout(nomBloque, 4000); } }, { passive:true });
 document.addEventListener('visibilitychange', () => { if (!nomActif) return; if (document.hidden) nomArreter(); else if (ctx) { nomDemarrer();
-  setTimeout(() => { if (nomLance && !nomOuvert && ctx.state !== 'running') { nomLance = false; nomEtat(); } }, 1500); } });   // l'iPhone exige parfois un toucher au retour
+  setTimeout(nomBloque, 1500); } });   // l'iPhone exige parfois un toucher au retour
 nomEtat();
 
 /* ---------- Mode conduite ---------- */
@@ -7289,14 +7301,14 @@ class SessionMicro:
                 hey, mot = max(self.wake.predict(x).values()), entendre_jarvis(self.wake)
                 self.recent = [*self.recent[-17:], x.tobytes()]
                 self.forces = [*self.forces[-17:], rms]
-                peut = now > self.wake_pause and now > _nom["jusqua"]
+                peut = now > self.wake_pause and time.time() > _nom["jusqua"]
                 libre = self.mode in ("veille", "suivi")
                 sur = hey > 0.5 and (libre or (self.mode == "traitement" and not self.tel and _etat["v"] == "parle"))
                 if peut and (sur or (mot > 0.6 and libre and self.debut_calme())):
                     self.wake_pause = now + (2.5 if sur else 0.6)
-                    if now - _nom["reveil"] < 1.5:
+                    if 0 <= time.time() - _nom["reveil"] < 1.5:
                         return  # une autre page Jarvis ouverte s'en occupe déjà
-                    _nom["reveil"] = now
+                    _nom["reveil"] = time.time()
                     if sur:
                         if not self.tel:
                             stop_pc_voice()
@@ -7384,6 +7396,8 @@ class SessionMicro:
             return ""
         oui = nom_entendu(texte, score)
         print(f"👂 Entendu « {texte} » ({score:.2f}) → {'oui' if oui else 'ce n’est pas moi'}", flush=True)
+        if self.tel:
+            await self.envoyer({"t": "entendu", "v": texte[:60], "oui": oui})
         return texte if oui else None
 
     async def verifier_appel(self, pcm: bytes) -> None:
@@ -8441,7 +8455,7 @@ class EcouteTelephone(SessionMicro):
     def __init__(self, ws):
         super().__init__(ws)
         self.debut, self.n = time.time(), 0
-        self.reste = b""
+        self.reste, self.jeu = b"", False
 
     def maintenant(self) -> float:
         # L'heure du son, pas celle de son arrivée : sur le réseau cellulaire, il arrive par paquets.
@@ -8482,6 +8496,9 @@ class EcouteTelephone(SessionMicro):
         import numpy as np
 
         self.n += 1
+        if _jeu["actif"] != self.jeu:
+            self.jeu = _jeu["actif"]
+            await self.envoyer({"t": "jeu", "v": self.jeu})
         await self.trame(x, float(np.sqrt(np.mean(x.astype(np.float32) ** 2))))
 
     async def oui_patron(self) -> None:
@@ -9274,7 +9291,9 @@ def build_web_app():
                 elif msg.type == web.WSMsgType.TEXT:
                     try:
                         d = json.loads(msg.data)
-                        if d.get("t") == "pret":
+                        if d.get("t") == "ping":
+                            await ws.send_json({"t": "pong"})
+                        elif d.get("t") == "pret":
                             session.pret()
                         elif d.get("t") == "vide":
                             await session.silence_saute(int(d.get("n") or 0))
