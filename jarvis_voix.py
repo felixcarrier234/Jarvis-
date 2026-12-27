@@ -73,8 +73,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2026.12.27.3"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
-NOUVEAUTES = "Corrigé : Jarvis ne répondait plus à son nom sur le cell."
+VERSION = "2026.12.27.4"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Jarvis peut suivre ton argent avec les notifications de ta banque et de Portefeuille."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -530,6 +530,7 @@ def fetch_emails(s: dict, limit: int = 8, since_uid: int = 0) -> list[dict]:
                 "body": body,
                 "categorie": classer_courriel(msg, subject, body),
                 "addr": parseaddr(str(msg.get("Reply-To") or msg.get("From") or ""))[1],
+                "expediteur": parseaddr(str(msg.get("From") or ""))[1],
                 "message_id": str(msg.get("Message-ID") or ""),
                 "references": str(msg.get("References") or ""),
             })
@@ -1486,7 +1487,8 @@ def _categorie(t: str) -> str:
 
 def _depenses() -> dict:
     d = _load(DEPENSES, {})
-    return {"liste": d.get("liste", []), "budgets": d.get("budgets", {})}
+    return {"liste": d.get("liste", []), "budgets": d.get("budgets", {}), "entrees": d.get("entrees", []), "soldes": d.get("soldes", {}),
+            "regles": d.get("regles", {}), "incompris": d.get("incompris", []), "recu": d.get("recu", 0)}
 
 
 def _argent(x: float) -> str:
@@ -1500,14 +1502,19 @@ def _mois(decalage: int = 0) -> tuple[datetime, datetime]:
     return debut, fin
 
 
-def ajouter_depense(montant: float, ou: str, cat: str = "", quand: datetime | None = None) -> str:
+def _cle_marchand(ou: str) -> str:
+    """« IGA EXTRA #8123 LEVIS » et « Iga extra » → la même clé."""
+    return " ".join(w for w in re.findall(r"[a-z]{2,}", _sans_accents(ou)))[:24].strip()
+
+
+def ajouter_depense(montant: float, ou: str, cat: str = "", quand: datetime | None = None, source: str = "moi") -> str:
     if not 0 < montant <= 1_000_000:
         raise ValueError("montant")
     d, ou = _depenses(), re.sub(r"\s+", " ", ou).strip(" .,!?")[:80]
-    cat = cat if cat in [c for c, _ in CATEGORIES] + ["Autres"] else _categorie(ou)
+    cat = cat if cat in [c for c, _ in CATEGORIES] + ["Autres"] else d["regles"].get(_cle_marchand(ou)) or _categorie(ou)
     quand = quand or datetime.now().astimezone()
     d["liste"].append({"id": max([x["id"] for x in d["liste"]], default=0) + 1, "montant": round(montant, 2), "ou": ou or cat, "cat": cat,
-                       "t": quand.isoformat(timespec="seconds")})
+                       "t": quand.isoformat(timespec="seconds"), "source": source})
     _save(DEPENSES, d)
     texte = f"C'est noté : {_argent(montant)} $" + (f", {ou}" if ou and _sans_accents(ou) != _sans_accents(cat) else "") + f", dans {cat}."
     budget, (a, b) = d["budgets"].get(cat), _mois()
@@ -1518,6 +1525,139 @@ def ajouter_depense(montant: float, ou: str, cat: str = "", quand: datetime | No
         elif total >= 0.8 * budget:
             texte += f" Il te reste {_argent(round(budget - total, 2))} $ dans ce budget ce mois-ci."
     return texte
+
+
+# --- Notifications de la banque et de Portefeuille (envoyées par l'app Raccourcis de l'iPhone), et courriels d'alerte ---
+
+_MONTANT = re.compile(r"(?:(?P<avant>CA\$|CAD|US\$|USD|EUR|\$|€)\s*)?(?P<n>\d{1,3}(?:[ \u00a0\u202f,.]\d{3})+(?:[.,]\d{2})?|\d+(?:[.,]\d{1,2})?)(?!\d)\s*(?P<apres>\$\s*(?:CAD|CA|USD|US)?|CAD\b|USD\b|EUR\b|€|dollars?\b)?", re.I)
+_SOLDE = re.compile(r"\b(?:solde|balance|disponible|available|il (?:te|vous) reste|credit restant|limite|limit|seuil|minimum)\b[^.$\d]{0,40}$")
+_REFUS = re.compile(r"\b(?:refuse\w*|declin\w+|bloque\w*|blocked|tentee?|attempted|inhabituel\w*|unusual|suspect\w*|suspicious|echoue\w*|failed|annulee?|cancell?ed|insuffisant\w*|insufficient)\b")
+_NEUTRE = re.compile(r"\bentre (?:vos|tes|mes) comptes\b|\bbetween (?:your )?accounts\b|\b(?:paiement|payment)\b.{0,30}\b(?:recu|received|carte de credit|credit card)\b|\bcode\b.{0,30}\b(?:verification|securite|security)\b"
+                     r"|\b(?:paiement|payment)\b.{0,25}\b(?:minimum|du le|due|echeance|exigible)\b|\b(?:demande|requested|request)\b.{0,30}\b(?:argent|money|fonds)\b")
+_ENTREE = re.compile(r"\b(?:depots?|deposit\w*|depose\w*|paie|payroll|salaire|recu\w*|received|vous a envoye|sent you|remboursement|rembourse\w*|refund\w*|credite\w*|credited)\b")
+_LIEU = re.compile(r"\b(?:chez|aupres de|at|marchand\s*:|merchant\s*:|commercant\s*:)\s+(?P<x>.+)", re.I)
+_QUI = re.compile(r"\b(?:de la part de|de|from|par)\s+(?P<x>[A-Za-zÀ-ÿ][^\n.,]{1,50})", re.I)
+_FIN_LIEU = re.compile(r"\s*(?:\b(?:le \d+|on \w+ \d+|dans (?:votre|ton)|in your|avec (?:votre|ta|la|ma)|with your|using|se terminant|ending|sur (?:votre|ta) (?:carte|compte)|a ete|was|has been|pour (?:un montant|\d)|for (?:CA)?\$|d'un montant|of (?:CA)?\$|"
+                       r"solde|balance|si vous|if you|dated?|a \d{1,2}\s*(?:h|:)|at \d|effectue\w*|approuve\w*|approved|aujourd'hui|today|just now|a l'instant)\b|\n|[.;](?:\s|$)|[(|]|\*{2,}|, le \b).*", re.I | re.S)
+BANQUES = re.compile(r"@(?:[\w-]+\.)*(?:desjardins|bnc|nbc|rbc|royalbank|bmo|td|cibc|scotiabank|tangerine|simplii|laurentianbank|banquelaurentienne|koho|wealthsimple|eqbank|neofinancial|pcfinancial|"
+                     r"capitalone|americanexpress|aexp|brim(?:financial)?|manuvie|manulife|paypal)\.(?:com|ca)$", re.I)
+
+
+def _lire_montant(m) -> float:
+    n = re.sub(r"[ \u00a0\u202f]", "", m.group("n"))
+    if k := re.search(r"[.,](\d{1,2})$", n):   # le dernier séparateur suivi de 1 ou 2 chiffres : les cents
+        return float(re.sub(r"[.,]", "", n[:k.start()]) + "." + k.group(1))
+    return float(re.sub(r"[.,]", "", n))
+
+
+def lire_transaction(titre: str, sous: str, texte: str, portefeuille: bool = False) -> dict:
+    """Comprend une notification de banque. {genre: achat | entree | ignore | incompris, montant, ou, solde}"""
+    tout = "\n".join(x.strip() for x in (titre, sous, texte) if x and x.strip()).replace("’", "'")
+    a = _sans_accents(tout)
+    if len(a) != len(tout):
+        tout = a
+    montants, solde, devise = [], None, ""
+    for m in _MONTANT.finditer(tout):
+        if not (m.group("avant") or m.group("apres")):
+            continue
+        v = _lire_montant(m)
+        if _SOLDE.search(a[max(0, m.start() - 60):m.start()]):
+            if not re.search(r"\b(?:limite|limit|seuil|minimum|inferieur\w*|superieur\w*|sous|moins|below|under|above|credit)\b[^.$\d]{0,40}$", a[max(0, m.start() - 60):m.start()]):
+                solde = v
+        elif v > 0:
+            montants.append((v, m))
+            devise = devise or ("USD" if re.search(r"US", (m.group("avant") or "") + (m.group("apres") or ""), re.I) else "EUR" if re.search(r"€|EUR", m.group(0), re.I) else "")
+    r = {"genre": "ignore", "montant": 0.0, "ou": "", "solde": solde, "devise": devise}
+    if _REFUS.search(a) and not re.search(r"\b(?:rembours\w*|refund\w*)\b", a):
+        return r
+    if _NEUTRE.search(a):
+        return r
+    if not montants:
+        return r if solde is not None else {**r, "genre": "incompris" if re.search(r"\d", a) and not re.search(r"\bcode\b", a) else "ignore"}
+    r["montant"], m = montants[0]
+    entree = _ENTREE.search(a)
+    r["genre"] = "entree" if entree and not re.search(r"\b(?:achat|purchase|retrait|withdrawal|vous avez envoye|you sent|paye)\b", a) else "achat"
+    k = _LIEU.search(tout) if r["genre"] == "achat" else _QUI.search(tout, entree.start())
+    lieu = _FIN_LIEU.sub("", k.group("x")) if k else ""
+    if r["genre"] == "entree" and (q := re.search(r"(?P<x>[^\n.,$\d]{2,50}?)\s+(?:vous a envoye|t'a envoye|sent you)\b", a)):
+        lieu = tout[slice(*q.span("x"))]
+    if r["genre"] == "achat" and not lieu:
+        if re.search(r"\b(?:retrait|withdrawal|guichet|atm)\b", a):
+            lieu = "Retrait au guichet"
+        elif q := re.search(r"\b(?:virement|e-?transfer|transfer)\b.*?\b(?:a|to)\s+(?P<x>[A-Za-z][^\n.,$\d]{1,40})", a, re.S):
+            lieu = "Virement à " + tout[slice(*q.span("x"))].strip()
+        elif portefeuille or not re.search(r"\b(?:achat|purchase|transaction|paiement|payment)\b", a):
+            # Portefeuille : titre = la carte, sous-titre = le commerce, texte = le montant.
+            reste = [_MONTANT.sub(lambda z: "" if z.group("avant") or z.group("apres") else z.group(0), x).strip(" ,.-•\n") for x in (sous, texte, titre)]
+            lieu = next((x for x in reste if re.search(r"[A-Za-zÀ-ÿ]{2}", x)), "").splitlines()[0] if any(re.search(r"[A-Za-zÀ-ÿ]{2}", x) for x in reste) else ""
+    lieu = re.sub(r"\s+", " ", re.sub(r"\s*#?\b\d{3,}\b", "", lieu)).strip(" .,-*:\"'")
+    if len(lieu) > 3 and lieu == lieu.upper() and re.search(r"[AEIOUY]", lieu):
+        lieu = lieu.title()
+    r["ou"] = lieu[:60]
+    return r
+
+
+def _masquer(t: str) -> str:
+    """Garde la forme du message sans les numéros (cartes, comptes, codes)."""
+    return re.sub(r"\d{4,}", "••••", re.sub(r"\s+", " ", t)).strip()[:160]
+
+
+def noter_transaction(titre: str, sous: str, texte: str, source: str, quand: datetime | None = None) -> dict:
+    """Ajoute l'achat ou le dépôt décrit par une notification. Le même achat vu deux fois (banque et Portefeuille) compte une seule fois."""
+    quand = quand or datetime.now().astimezone()
+    r, d = lire_transaction(titre, sous, texte, bool(re.search(r"portefeuille|wallet", source, re.I))), _depenses()
+    d["recu"] = time.time()
+    if r["solde"] is not None:
+        vieux = d["soldes"].get(source)
+        if not vieux or vieux["t"] <= quand.isoformat():
+            d["soldes"][source] = {"solde": r["solde"], "t": quand.isoformat(timespec="seconds")}
+    if r["genre"] == "incompris":
+        d["incompris"] = [*d["incompris"][-4:], {"t": quand.isoformat(timespec="seconds"), "texte": _masquer(f"{titre} {sous} {texte}"), "source": source}]
+    _save(DEPENSES, d)
+    if r["genre"] not in ("achat", "entree"):
+        return {**r, "note": "ignorée" if r["genre"] == "ignore" else "pas comprise"}
+    cle = _cle_marchand(r["ou"])
+    for x in reversed(d["liste"] if r["genre"] == "achat" else d["entrees"]):
+        ecart = abs((quand - datetime.fromisoformat(x["t"])).total_seconds())
+        if abs(x["montant"] - r["montant"]) > 0.005 or ecart > 86400:
+            continue
+        autre, vu = "" if x["ou"] in ("Achat", "Dépôt") else _cle_marchand(x["ou"]), x.get("vu") or [x.get("source", "moi")]
+        pareil = not cle or not autre or cle[:5] == autre[:5] or bool({w for w in cle.split() if len(w) > 3} & {w for w in autre.split() if len(w) > 3})
+        meme_source = source in vu   # deux cafés au même prix : chaque source en annonce deux, on en garde deux
+        if (meme_source and pareil and ecart < 120) or (not meme_source and (pareil or ecart < 900)):
+            x["vu"] = sorted({*vu, source})
+            if not autre and cle:   # la deuxième notification nomme le commerce : on complète
+                x["ou"] = r["ou"]
+                if r["genre"] == "achat":
+                    x["cat"] = d["regles"].get(cle) or _categorie(r["ou"])
+            _save(DEPENSES, d)
+            return {**r, "note": "déjà notée"}
+    ou = (r["ou"] or ("Achat" if r["genre"] == "achat" else "Dépôt")) + (f" ({r['devise']})" if r["devise"] else "")
+    if r["genre"] == "entree":
+        d["entrees"] = [*d["entrees"][-999:], {"id": max([x["id"] for x in d["entrees"]], default=0) + 1, "montant": round(r["montant"], 2), "ou": ou,
+                                               "t": quand.isoformat(timespec="seconds"), "source": source}]
+        _save(DEPENSES, d)
+        return {**r, "note": "dépôt noté"}
+    dit = ajouter_depense(r["montant"], ou, d["regles"].get(cle, ""), quand, source)
+    alerte = re.search(r"(?:Tu dépasses|Il te reste).*", dit)
+    return {**r, "note": "achat noté", "alerte": f"{_argent(r['montant'])} $ chez {ou}. {alerte.group()}" if alerte else ""}
+
+
+def dire_argent(a: str) -> str | None:
+    """« C'est quoi mon solde ? », « Combien j'ai reçu ce mois-ci ? », « Mes dernières transactions »."""
+    if re.search(r"\bmon solde\b|\bcombien\b.*\b(?:reste|ai)\b.*\b(?:dans mon compte|en banque|a la banque)\b", a):
+        l = _depenses()["soldes"]
+        if not l:
+            return "Je ne connais pas ton solde : aucune notification de ta banque ne me l'a donné."
+        return " ".join(f"{k} : {_argent(v['solde'])} $, selon la dernière notification ({fmt_when(datetime.fromisoformat(v['t']))})." for k, v in l.items())
+    if re.search(r"\bcombien\b.*\b(?:recu|rentre|gagne)\b.*\b(?:argent|mois|semaine|compte)\b", a) and not re.search(r"\btrad|\bor\b", a):
+        debut, _ = _mois()
+        l = [x for x in _depenses()["entrees"] if datetime.fromisoformat(x["t"]) >= debut]
+        return f"Tu as reçu {_argent(round(sum(x['montant'] for x in l), 2))} $ ce mois-ci, en {len(l)} dépôt{'s' if len(l) > 1 else ''}." if l else "Aucun dépôt noté ce mois-ci."
+    if re.search(r"\b(?:mes )?dernieres? (?:transactions?|achats?|depenses?)\b", a) and not re.search(r"\b(?:efface|supprime|annule|enleve)\b", a):
+        l = sorted(_depenses()["liste"], key=lambda x: x["t"])[-4:][::-1]
+        return "Tes derniers achats : " + ", ".join(f"{_argent(x['montant'])} $ {x['ou']}" for x in l) + "." if l else "Aucun achat noté."
+    return None
 
 
 def bilan_depenses(decalage: int = 0) -> dict:
@@ -1532,7 +1672,9 @@ def bilan_depenses(decalage: int = 0) -> dict:
         par[x["cat"]] = round(par.get(x["cat"], 0) + x["montant"], 2)
     return {"mois": f"{MOIS[a.month - 1]} {a.year}", "total": round(sum(par.values()), 2), "avant": round(avant, 2), "partiel": decalage == 0,
             "categories": sorted(([k, v, d["budgets"].get(k)] for k, v in par.items()), key=lambda x: -x[1]),
-            "liste": sorted(ici, key=lambda x: x["t"], reverse=True)[:100], "budgets": d["budgets"], "noms": [n for n, _ in CATEGORIES] + ["Autres"]}
+            "liste": sorted(ici, key=lambda x: x["t"], reverse=True)[:100], "budgets": d["budgets"], "noms": [n for n, _ in CATEGORIES] + ["Autres"],
+            "entrees": round(sum(x["montant"] for x in d["entrees"] if a <= datetime.fromisoformat(x["t"]) < b), 2),
+            "soldes": [{"nom": k, **v} for k, v in d["soldes"].items()], "incompris": d["incompris"][::-1], "recu": d["recu"]}
 
 
 def gerer_depenses(q: str) -> str | None:
@@ -1540,6 +1682,8 @@ def gerer_depenses(q: str) -> str | None:
     a = _sans_accents(q)
     if len(a) != len(q):   # les positions doivent correspondre pour garder les accents
         q = a
+    if (r := dire_argent(a)) is not None:
+        return r
     if DEP_EFFACE.search(a):
         d = _depenses()
         if not d["liste"]:
@@ -4159,7 +4303,7 @@ NOTIFS, PUSH = HOME / "notifications.json", HOME / "push.json"
 PUSH_HOTES = ("web.push.apple.com", "fcm.googleapis.com", "updates.push.services.mozilla.com")
 TYPES_NOTIFS = {"courriel": "Nouveaux courriels", "resume": "Résumés matin et soir", "meteo": "Alertes météo",
                 "hockey": "Résultats des Canadiens", "cours": "Cours de trading du jour", "conseil": "Conseils de Jarvis", "or": "Gros mouvements de l'or",
-                "habitude": "Rappels de mes habitudes"}
+                "habitude": "Rappels de mes habitudes", "argent": "Budgets presque atteints"}
 
 
 def telegram_actif() -> bool:
@@ -5321,6 +5465,10 @@ async def watcher(app) -> None:
                     if new:
                         seen_uid = max(m["uid"] for m in new)
                         for m in reversed(new):
+                            if BANQUES.search(m.get("expediteur", "")):
+                                t = noter_transaction(m["subject"], "", m["body"], "Courriel " + m["from"], m["date"])
+                                if t.get("alerte"):
+                                    await annoncer(app.bot, t["alerte"], "argent", "Ton budget", "depenses")
                             if m.get("categorie") == "pub" and not s.get("annoncer_pubs"):
                                 continue
                             pre = "Courriel important" if m.get("categorie") == "important" else "Nouveau courriel"
@@ -5749,6 +5897,7 @@ PAGE_AUTO = r"""<!doctype html>
   .avisNotif { display:flex; background:#2a2011; border:1px solid #6a4a1c; border-radius:14px; margin:0 0 14px; } .avisNotif[hidden] { display:none; }
   .avisNotif button { background:none; border:0; text-align:left; padding:12px 14px; min-height:44px; } .avisNotif button:first-child { flex:1; } .avisNotif b { display:block; color:var(--amber); font-weight:600; } .avisNotif span { font-size:14px; color:var(--text); }
   .champs select { width:100%; margin-top:5px; font:inherit; font-size:16px; border:0; border-radius:12px; background:var(--panel2); color:var(--text); padding:11px 8px; height:46px; }
+  .catS { font:inherit; font-size:16px; background:none; border:0; color:var(--cyan); padding:4px 0; max-width:150px; }
   .joursH { display:grid; grid-template-columns:repeat(7,1fr); gap:6px; margin:14px 0 4px; } .joursH button { min-height:44px; border:0; border-radius:12px; background:var(--panel2); color:var(--muted); } .joursH button[aria-pressed=true] { background:#12506a; color:var(--white); }
   .habitude { display:flex; align-items:center; gap:14px; background:var(--panel); border-radius:18px; padding:14px 12px 14px 16px; margin-bottom:10px; } .habitude > div { flex:1; min-width:0; } .habitude b { font-weight:600; font-size:17px; } .habitude small { display:block; color:var(--muted); font-size:14px; margin-top:2px; }
   .habitude .rond { width:48px; height:48px; border-radius:50%; border:2px solid #2f4a5e; background:none; font-size:22px; color:transparent; flex:none; } .habitude .rond[aria-pressed=true] { background:var(--vert); border-color:var(--vert); color:#04231a; } .habitude .sup { background:none; border:0; color:var(--muted); min-width:36px; min-height:44px; }
@@ -5874,6 +6023,11 @@ PAGE_AUTO = r"""<!doctype html>
   <div class="bloc texte"><form id="dForm"><div class="champs" style="grid-template-columns:1fr 2fr"><label>Montant<input id="dMontant" inputmode="decimal" autocomplete="off" placeholder="45"></label><label>Où ou quoi<input id="dOu" autocomplete="off" placeholder="IGA"></label></div>
     <button class="grandBouton">Noter la dépense</button></form><div class="sous" style="font-size:14px">Ou dites : « J'ai dépensé 45 $ chez IGA »</div></div>
   <div class="bloc" id="dListe" hidden></div>
+  <h2>Suivi automatique</h2>
+  <div class="bloc"><div class="rang"><span id="svEtat">Pas encore branché<small id="svDetail">Banque et Portefeuille, par l'app Raccourcis</small></span></div><div id="svSoldes"></div>
+    <button class="rang" id="svCopier"><span>1. Copier l'adresse pour Raccourcis<small>Elle permet seulement d'ajouter une transaction</small></span></button><button class="rang" id="svVoir"><span>2. Voir les étapes</span></button><button class="rang" id="svChanger"><span>Changer l'adresse<small>L'ancienne ne marchera plus</small></span></button></div>
+  <div id="svEtapes" hidden><div class="segments" id="svIos"><button data-v="27" aria-pressed="true">iOS 27</button><button data-v="17">iOS 17 à 26</button></div><div class="bloc texte"><ol id="svListe" style="margin:0;padding-left:22px;line-height:1.5"></ol></div></div>
+  <div id="svIncompris" hidden><h2>Pas compris</h2><div class="bloc" id="svIncListe"></div><button class="grandBouton second dyn" id="svIncVider">Effacer ces messages</button></div>
   <h2>Budget par mois</h2>
   <div class="bloc texte"><form id="dBudget" class="champs" style="grid-template-columns:1.4fr 1fr auto;align-items:end"><label>Catégorie<select id="dbCat"></select></label><label>Montant<input id="dbMontant" inputmode="decimal" autocomplete="off" placeholder="400"></label><button class="petit" style="min-height:44px">OK</button></form><div class="sous" style="font-size:13.5px;margin-top:8px">Laissez le montant vide pour enlever un budget.</div></div>
 </main>
@@ -6425,13 +6579,26 @@ $('tForm').onsubmit = async e => { e.preventDefault(); if (!$('tEntree').value.t
 /* ---------- Dépenses ---------- */
 let dDecale = 0; const sous = x => Number(x).toLocaleString('fr-CA', { minimumFractionDigits: x % 1 ? 2 : 0, maximumFractionDigits: 2 }) + ' $';
 const lire = async u => (await fetch(u, { headers: entetes(), credentials: 'same-origin' })).json();
-ouvertures.depenses = async () => { try { dessinerDep(await lire('/depenses?mois=' + dDecale)); } catch (e) { toast('Le PC ne répond pas'); } };
-function dessinerDep(d) { if (d.erreur) toast(d.erreur); else if (d.dit) toast(d.dit); $('dMois').textContent = d.mois[0].toUpperCase() + d.mois.slice(1); $('dApres').disabled = dDecale === 0; $('dTotal').textContent = sous(d.total);
+ouvertures.depenses = async () => { try { dessinerDep(await lire('/depenses?mois=' + dDecale)); preparerLien(); } catch (e) { toast('Le PC ne répond pas'); } };
+function dessinerDep(d) { if (d.erreur) toast(d.erreur); else if (d.dit) toast(d.dit); dessinerSuivi(d); $('dMois').textContent = d.mois[0].toUpperCase() + d.mois.slice(1); $('dApres').disabled = dDecale === 0; $('dTotal').textContent = sous(d.total);
   const e = d.total - d.avant; $('dCompare').textContent = !d.avant ? 'Rien à comparer au mois d\'avant' : (Math.abs(e) < 1 ? 'Pareil que' : sous(Math.round(Math.abs(e))) + (e > 0 ? ' de plus que' : ' de moins que')) + (d.partiel ? ' le mois d\'avant à pareille date' : ' le mois d\'avant');
   const m = Math.max(...d.categories.map(c => c[1]), 1); $('dCats').innerHTML = d.categories.map(([n, v, b]) => `<div class="barreStat"><span>${esc(n)}</span><b class="chiffres">${sous(v)}</b>${b ? `<small>${v > b ? 'Budget dépassé de ' + sous(Math.round((v - b) * 100) / 100) : 'Reste ' + sous(Math.round((b - v) * 100) / 100) + ' sur ' + sous(b)}</small>` : ''}<i style="--p:${Math.min(100, Math.round(v / (b || m) * 100))}%;--c:${b && v > b ? 'var(--red)' : b && v > b * .8 ? 'var(--amber)' : 'var(--cyan)'}"></i></div>`).join('');
-  const z = $('dListe'); z.innerHTML = ''; z.hidden = !d.liste.length; d.liste.forEach(x => { const r = document.createElement('div'); r.className = 'rang'; r.innerHTML = `<span>${esc(x.ou)}<small>${esc(x.cat)} · ${new Date(x.t).toLocaleDateString('fr-CA', { weekday:'short', day:'numeric', month:'short' })}</small></span><b class="chiffres">${sous(x.montant)}</b><button class="petit" aria-label="Supprimer cette dépense">✕</button>`;
+  const z = $('dListe'); z.innerHTML = ''; z.hidden = !d.liste.length; d.liste.forEach(x => { const r = document.createElement('div'); r.className = 'rang'; r.innerHTML = `<span>${esc(x.ou)}<small><select class="catS" aria-label="Catégorie de ${esc(x.ou)}">${d.noms.map(n => `<option${n === x.cat ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select> · ${new Date(x.t).toLocaleDateString('fr-CA', { weekday:'short', day:'numeric', month:'short' })}</small></span><b class="chiffres">${sous(x.montant)}</b><button class="petit" aria-label="Supprimer cette dépense">✕</button>`;
+    r.querySelector('.catS').onchange = e => agirDep({ action:'categorie', id:x.id, cat:e.target.value });
     let pret = 0; r.querySelector('button').onclick = () => { if (Date.now() - pret > 4000) { pret = Date.now(); toast('Touchez encore pour supprimer'); return; } agirDep({ action:'supprimer', id:x.id }); }; z.appendChild(r); });
   const g = $('dbCat').value; $('dbCat').innerHTML = d.noms.map(n => `<option>${esc(n)}</option>`).join(''); if (g) $('dbCat').value = g; }
+function dessinerSuivi(d) { $('svEtat').firstChild.textContent = d.recu ? 'Branché' : 'Pas encore branché'; $('svDetail').textContent = d.recu ? 'Dernière notification : ' + new Date(d.recu * 1000).toLocaleString('fr-CA', { day:'numeric', month:'long', hour:'numeric', minute:'2-digit' }) + (d.entrees ? ' · reçu ce mois-ci : ' + sous(d.entrees) : '') : 'Banque et Portefeuille, par l\'app Raccourcis';
+  $('svSoldes').innerHTML = d.soldes.map(x => `<div class="rang"><span>Solde, ${esc(x.nom)}<small>Selon la notification du ${new Date(x.t).toLocaleString('fr-CA', { day:'numeric', month:'long', hour:'numeric', minute:'2-digit' })}</small></span><b class="chiffres">${sous(x.solde)}</b></div>`).join('');
+  $('svIncompris').hidden = !d.incompris.length; $('svIncListe').innerHTML = d.incompris.map(x => `<div class="rang"><span>${esc(x.texte)}<small>${esc(x.source)}</small></span></div>`).join(''); }
+const ETAPES = { 27: ['Dans Raccourcis, créez un nouveau raccourci et ajoutez le déclencheur <b>Notification</b>. Choisissez l\'app de votre banque.', 'Ajoutez l\'action <b>Obtenir le contenu de l\'URL</b> et collez l\'adresse copiée.', 'Dépliez l\'action. Méthode : <b>POST</b>. Corps de la requête : <b>JSON</b>.', 'Ajoutez 4 champs de type Texte. À gauche, écrivez exactement : <b>app</b>, <b>titre</b>, <b>sous</b>, <b>texte</b>.', 'À droite de <b>app</b>, écrivez le nom de votre banque. Pour les 3 autres, insérez l\'entrée du raccourci (la notification) et choisissez son <b>titre</b>, son <b>sous-titre</b> et son <b>corps</b>.', 'Dans le déclencheur, éteignez <b>Confirmer avant l\'exécution</b>. Dans les infos du raccourci, sous Confidentialité, permettez l\'exécution quand l\'iPhone est verrouillé.', 'Dupliquez le raccourci pour <b>Portefeuille</b>. Changez l\'app du déclencheur, et écrivez Portefeuille à droite de <b>app</b>.'],
+  17: ['Dans Raccourcis, ouvrez l\'onglet <b>Automatisation</b>, touchez +, puis <b>Transaction</b>.', 'Choisissez vos cartes et <b>Exécuter immédiatement</b>.', 'Ajoutez l\'action <b>Obtenir le contenu de l\'URL</b> et collez l\'adresse copiée.', 'Dépliez l\'action. Méthode : <b>POST</b>. Corps de la requête : <b>JSON</b>.', 'Ajoutez 2 champs de type Texte. À gauche, écrivez exactement : <b>montant</b> et <b>commerce</b>.', 'À droite, insérez l\'entrée du raccourci et choisissez son <b>montant</b>, puis son <b>commerçant</b>.', 'Ça couvre seulement les achats avec Apple Pay. Pour le reste, activez les alertes par courriel de votre banque : Jarvis les lit si vos courriels sont branchés.'] };
+function etapesSuivi(v) { $('svListe').innerHTML = ETAPES[v].map(t => `<li style="margin-bottom:10px">${t}</li>`).join(''); document.querySelectorAll('#svIos button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === String(v))); }
+etapesSuivi(27); $('svIos').onclick = e => { const b = e.target.closest('[data-v]'); if (b) etapesSuivi(b.dataset.v); }; $('svVoir').onclick = () => { $('svEtapes').hidden = !$('svEtapes').hidden; };
+let aLien = ''; const lienArgent = c => location.origin + '/argent?k=' + encodeURIComponent(c);
+async function preparerLien() { try { aLien = lienArgent((await lire('/argent-lien')).cle); } catch (e) {} }
+$('svCopier').onclick = async () => { if (!aLien) await preparerLien(); if (!aLien) { toast('Le PC ne répond pas'); return; } try { await navigator.clipboard.writeText(aLien); toast('Adresse copiée. Collez-la seulement dans Raccourcis'); } catch (e) { prompt('Copiez cette adresse :', aLien); } };
+let aPret = 0; $('svChanger').onclick = async () => { if (Date.now() - aPret > 4000) { aPret = Date.now(); toast('Touchez encore : il faudra la recoller dans Raccourcis'); return; } aPret = 0; try { aLien = lienArgent((await poster('/argent-lien', {})).cle); toast('Nouvelle adresse prête. Copiez-la'); } catch (e) { toast('Le PC ne répond pas'); } };
+$('svIncVider').onclick = () => agirDep({ action:'incompris' });
 async function agirDep(b) { try { const d = await poster('/depenses?mois=' + dDecale, b); dessinerDep(d); return !d.erreur; } catch (e) { toast('Le PC ne répond pas'); return false; } }
 $('dAvant').onclick = () => { if (dDecale > -24) { dDecale--; ouvertures.depenses(); } }; $('dApres').onclick = () => { if (dDecale < 0) { dDecale++; ouvertures.depenses(); } };
 $('dForm').onsubmit = async e => { e.preventDefault(); if (!$('dMontant').value.trim()) { toast('Écrivez le montant'); return; } if (await agirDep({ action:'ajouter', montant:$('dMontant').value, ou:$('dOu').value })) { $('dMontant').value = $('dOu').value = ''; document.activeElement.blur(); } };
@@ -8568,7 +8735,7 @@ def build_web_app():
     from aiohttp import web
 
     allowed_hosts = {f"localhost:{WEB_PORT}", f"127.0.0.1:{WEB_PORT}", f"[::1]:{WEB_PORT}"}
-    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire", "/notifs", "/icone.png", "/sw.js", "/manifest.webmanifest", "/mavoix", "/ecoute", "/monnom", "/alertes", "/sauvegarde", "/depenses", "/habitudes", "/concentration", "/personnalite"}
+    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire", "/notifs", "/icone.png", "/sw.js", "/manifest.webmanifest", "/mavoix", "/ecoute", "/monnom", "/alertes", "/sauvegarde", "/depenses", "/habitudes", "/concentration", "/personnalite", "/argent-lien"}
 
     @web.middleware
     async def securite(request, handler):
@@ -8576,6 +8743,8 @@ def build_web_app():
         passe_par_proxy = any(h in request.headers for h in ("X-Forwarded-For", "Tailscale-User-Login", "X-Forwarded-Host"))
         local = (not passe_par_proxy and request.host in allowed_hosts
                  and not (origin and origin.split("//")[-1] not in allowed_hosts))
+        if request.path == "/argent" and request.method == "POST":
+            return await handler(request)   # raccourci de l'iPhone : sa propre clé, qui permet seulement d'ajouter une transaction
         if not local:
             # Depuis le téléphone (Tailscale) : seulement la page de l'auto, et avec la clé secrète.
             if request.path not in pages_auto or not cle_auto_valide(request):
@@ -8992,6 +9161,42 @@ def build_web_app():
             print(f"Apprendre « Jarvis » : {exc}", flush=True)
             return web.json_response({"erreur": f"Ça n'a pas marché ({str(exc)[:120]})."})
 
+    async def argent(request):
+        """Reçoit le texte d'une notification (banque ou Portefeuille) envoyé par l'app Raccourcis."""
+        import hmac
+
+        cle = load_settings().get("cle_argent", "")
+        if not cle or not hmac.compare_digest((request.query.get("k") or "").encode(), cle.encode()):
+            return web.Response(status=403, text="Adresse refusée. Recopie-la depuis Jarvis.")
+        if (request.content_length or 0) > 20000:
+            return web.Response(status=413, text="Trop long")
+        try:
+            b = await request.json() if request.content_type == "application/json" else dict(await request.post())
+            if not isinstance(b, dict):
+                raise ValueError
+        except (ValueError, UnicodeDecodeError):
+            return web.Response(status=400, text="Message illisible")
+        champ = lambda *n: next((str(b[k])[:1500] for k in n if isinstance(b.get(k), (str, int, float)) and str(b[k]).strip()), "")  # noqa: E731
+        titre, sous, texte = champ("titre"), champ("sous"), champ("texte")
+        if champ("montant"):   # déclencheur « Transaction » (iOS 17 à 26)
+            m = champ("montant")
+            texte, sous = (m if re.search(r"[$€]|CAD|USD", m) else m + " $"), champ("commerce")
+        r = noter_transaction(titre, sous, texte, champ("app") or "Portefeuille")
+        print(f"Argent : notification {r['note']}", flush=True)
+        if r.get("alerte"):
+            await annoncer(None, r["alerte"], "argent", "Ton budget", "depenses")
+        return web.Response(text=f"Jarvis : {r['note']}")
+
+    async def argent_lien(request):
+        """L'adresse à coller dans Raccourcis. POST : en faire une nouvelle (l'ancienne ne marche plus)."""
+        import secrets
+
+        s = load_settings()
+        if not s.get("cle_argent") or request.method == "POST":
+            s["cle_argent"] = secrets.token_urlsafe(24)
+            save_settings(s)
+        return web.json_response({"cle": s["cle_argent"]})
+
     async def depenses(request):
         """Dépenses. GET ?mois=-1 ; POST ajouter, supprimer, budget."""
         m = request.query.get("mois", "0")
@@ -9006,13 +9211,24 @@ def build_web_app():
                     d = _depenses()
                     d["liste"] = [x for x in d["liste"] if x["id"] != int(b["id"])]
                     _save(DEPENSES, d)
+                elif b.get("action") == "categorie" and b.get("cat") in [n for n, _ in CATEGORIES] + ["Autres"]:
+                    d = _depenses()   # il retient le choix pour ce commerce
+                    x = next(x for x in d["liste"] if x["id"] == int(b["id"]))
+                    if cle := _cle_marchand(x["ou"]):
+                        d["regles"][cle] = b["cat"]
+                    for y in d["liste"]:
+                        if y is x or (cle and _cle_marchand(y["ou"]) == cle):
+                            y["cat"] = b["cat"]
+                    _save(DEPENSES, d)
+                elif b.get("action") == "incompris":
+                    _save(DEPENSES, {**_depenses(), "incompris": []})
                 elif b.get("action") == "budget" and b.get("cat") in [n for n, _ in CATEGORIES] + ["Autres"]:
                     d, v = _depenses(), _nombre(b["montant"]) if str(b.get("montant") or "").strip() else 0
                     d["budgets"].pop(b["cat"], None)
                     if v > 0:
                         d["budgets"][b["cat"]] = v
                     _save(DEPENSES, d)
-            except (KeyError, ValueError, TypeError):
+            except (KeyError, ValueError, TypeError, StopIteration):
                 r = {"erreur": "Vérifie le montant."}
         return web.json_response({**bilan_depenses(mois), **r})
 
@@ -9312,7 +9528,7 @@ def build_web_app():
                     web.get("/trades", trades), web.post("/trades", trades), web.get("/lecon", lecon), web.post("/lecon", lecon),
                     web.get("/notifs", notifs), web.post("/notifs", notifs), web.get("/icone.png", fichier_appli), web.get("/sw.js", fichier_appli),
                     web.get("/manifest.webmanifest", fichier_appli), web.get("/mavoix", ma_voix), web.post("/mavoix", ma_voix), web.post("/papier", papier), web.post("/agenda", agenda_ajout), web.post("/traduire", traduction), web.get("/ws", ws_handler), web.get("/ecoute", ecoute_telephone), web.get("/monnom", mon_nom), web.post("/monnom", mon_nom),
-                    web.get("/alertes", alertes), web.post("/alertes", alertes), web.get("/sauvegarde", sauvegarde), web.post("/sauvegarde", sauvegarde),
+                    web.get("/alertes", alertes), web.post("/alertes", alertes), web.get("/sauvegarde", sauvegarde), web.post("/sauvegarde", sauvegarde), web.post("/argent", argent), web.get("/argent-lien", argent_lien), web.post("/argent-lien", argent_lien),
                     *[f(u, h) for u, h in (("/depenses", depenses), ("/habitudes", habitudes), ("/concentration", concentration), ("/personnalite", personnalite)) for f in (web.get, web.post)]])
     return app
 
