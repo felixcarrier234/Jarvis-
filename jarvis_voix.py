@@ -73,8 +73,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2026.12.27.4"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
-NOUVEAUTES = "Jarvis peut suivre ton argent avec les notifications de ta banque et de Portefeuille."
+VERSION = "2026.12.27.5"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Jarvis te fait un budget et un plan pour économiser, avec tes vrais chiffres."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -1488,7 +1488,7 @@ def _categorie(t: str) -> str:
 def _depenses() -> dict:
     d = _load(DEPENSES, {})
     return {"liste": d.get("liste", []), "budgets": d.get("budgets", {}), "entrees": d.get("entrees", []), "soldes": d.get("soldes", {}),
-            "regles": d.get("regles", {}), "incompris": d.get("incompris", []), "recu": d.get("recu", 0)}
+            "regles": d.get("regles", {}), "incompris": d.get("incompris", []), "recu": d.get("recu", 0), "plan": d.get("plan", {})}
 
 
 def _argent(x: float) -> str:
@@ -1643,6 +1643,265 @@ def noter_transaction(titre: str, sous: str, texte: str, source: str, quand: dat
     return {**r, "note": "achat noté", "alerte": f"{_argent(r['montant'])} $ chez {ou}. {alerte.group()}" if alerte else ""}
 
 
+# --- Plan d'économies : des calculs sur ses propres chiffres, aucune recommandation de placement ---
+
+BESOINS = ("Maison", "Factures", "Épicerie", "Auto", "Santé")   # le reste (restos, loisirs, linge…) est plus facile à réduire
+FIXES = ("Maison", "Factures")
+RYTHMES = {"doux": ("Doux", 0.10), "normal": ("Normal", 0.15), "intense": ("Intense", 0.20)}
+COUPE_MAX = 0.4   # on ne propose jamais de couper plus de 40 % d'une catégorie
+
+
+def habitudes_depenses() -> dict:
+    """Dépense moyenne par mois et par catégorie, sur les 3 derniers mois au plus."""
+    now = datetime.now().astimezone()
+    l = [(datetime.fromisoformat(x["t"]), x) for x in _depenses()["liste"]]
+    l = [(t, x) for t, x in l if now - timedelta(days=92) <= t <= now]
+    if not l:
+        return {"jours": 0, "cats": {}}
+    jours = max(1, (now.date() - min(t for t, _ in l).date()).days + 1)
+    cats: dict = {}
+    for nom in {x["cat"] for _, x in l}:
+        ici = [(t, x) for t, x in l if x["cat"] == nom]
+        if nom in FIXES:   # loyer, factures : le plus gros mois, pas une moyenne par jour
+            mois: dict = {}
+            for t, x in ici:
+                mois[(t.year, t.month)] = mois.get((t.year, t.month), 0) + x["montant"]
+            cats[nom] = max(mois.values())
+        else:
+            cats[nom] = sum(x["montant"] for _, x in ici) / max(jours, 14) * 30.4
+    return {"jours": jours, "cats": cats}
+
+
+def _revenu(d: dict) -> tuple[float, str]:
+    if d["plan"].get("revenu"):
+        return float(d["plan"]["revenu"]), "donné par toi"
+    par: dict = {}
+    for x in d["entrees"]:
+        t = datetime.fromisoformat(x["t"])
+        par[(t.year, t.month)] = par.get((t.year, t.month), 0) + x["montant"]
+    now = datetime.now()
+    pleins = [v for k, v in sorted(par.items()) if k != (now.year, now.month)][-3:]
+    return (sum(pleins) / len(pleins), "moyenne de tes dépôts") if pleins else (0.0, "")
+
+
+def astuces(d: dict, cats: dict) -> list[str]:
+    """Des pistes tirées de ses achats, avec le montant que ça représente."""
+    now, out = datetime.now().astimezone(), []
+    mois = [x for x in d["liste"] if now - timedelta(days=30) <= datetime.fromisoformat(x["t"]) <= now]
+    par: dict = {}
+    for x in mois:
+        if x["cat"] not in BESOINS and (k := _cle_marchand(x["ou"])) and x["ou"] != "Achat":
+            par.setdefault(k, []).append(x)
+    for l in sorted(par.values(), key=lambda l: -sum(x["montant"] for x in l))[:2]:
+        tot = sum(x["montant"] for x in l)
+        if len(l) >= 4 and tot >= 20:
+            out.append(f"{l[-1]['ou']} : {len(l)} fois en 30 jours, {_argent(round(tot))} $. Une fois sur deux, ça laisse {_argent(round(tot / 2))} $ par mois.")
+    vus: dict = {}
+    for x in d["liste"]:   # même commerce, même prix, deux mois de suite ou plus : probablement un abonnement
+        if x["cat"] in ("Factures", "Loisirs", "Autres") and x["montant"] < 150:
+            t = datetime.fromisoformat(x["t"])
+            vus.setdefault((_cle_marchand(x["ou"]), x["montant"]), {"ou": x["ou"], "mois": set()})["mois"].add(t.year * 12 + t.month)
+    abos = [(v["ou"], m) for (k, m), v in vus.items() if k and len(v["mois"]) >= 2 and max(v["mois"]) >= now.year * 12 + now.month - 1]
+    if abos:
+        out.append("Paiements qui reviennent chaque mois : " + ", ".join(f"{o} ({_argent(m)} $)" for o, m in abos[:4]) + f". Ça fait {_argent(round(sum(m for _, m in abos) * 12))} $ par année. As-tu encore besoin de tout ça ?")
+    envies = sum(v for k, v in cats.items() if k not in BESOINS)
+    fds = [x for x in mois if x["cat"] not in BESOINS and datetime.fromisoformat(x["t"]).weekday() >= 4]
+    autres = [x for x in mois if x["cat"] not in BESOINS]
+    if len(autres) >= 8 and sum(x["montant"] for x in fds) > 0.6 * sum(x["montant"] for x in autres):
+        out.append("Plus de la moitié de tes petites dépenses se font du vendredi au dimanche. Te fixer un montant pour la fin de semaine aiderait beaucoup.")
+    if envies >= 40:
+        out.append("Avant un achat non prévu de plus de 50 $, attends 24 heures. Si tu le veux encore demain, vas-y.")
+    out.append("Mets l'argent de côté le jour de ta paye, avant de dépenser. Ta banque peut le faire toute seule avec un virement automatique.")
+    return out[:4]
+
+
+def plan_economies() -> dict:
+    d = _depenses()
+    pl, (revenu, source), h = d["plan"], _revenu(d), habitudes_depenses()
+    cats = {k: v for k, v in h["cats"].items() if v >= 1}
+    fixes = float(pl.get("fixes") or 0)   # loyer et factures donnés à la main : remplacent ce qui est noté
+    if fixes:
+        cats = {k: v for k, v in cats.items() if k not in FIXES} | {"Maison": fixes}
+    depense = sum(cats.values())
+    r: dict = {"revenu": round(revenu, 2), "source": source, "fixes": fixes, "rythme": pl.get("rythme", "normal"), "rythmes": {k: v[0] for k, v in RYTHMES.items()},
+               "depense": round(depense), "jours": h["jours"], "objectif": None, "categories": [], "astuces": astuces(d, cats), "manque": 0, "etat": "", "message": ""}
+    mis = sum(v["montant"] for v in pl.get("versements", []))
+    r["mis"] = round(mis, 2)
+    if not revenu:
+        return {**r, "etat": "revenu", "message": "Dis-moi combien tu gagnes par mois, après impôt, et je te fais un plan."}
+    if h["jours"] < 14 and not (fixes and cats):
+        return {**r, "etat": "attente", "message": f"Il me faut environ 2 semaines de dépenses pour un plan juste. J'en ai {h['jours']} jour{'s' if h['jours'] > 1 else ''}."
+                " Écris au moins ton loyer et tes factures pour une première idée."}
+    ob = pl.get("objectif")
+    if ob:
+        fin, reste = date.fromisoformat(ob["date"]), max(0.0, ob["montant"] - mis)
+        mois = max(0.5, (fin - date.today()).days / 30.4)
+        cible = reste / mois
+        r["objectif"] = {**ob, "reste": round(reste, 2), "mois": round(mois, 1), "pct": min(100, round(100 * mis / ob["montant"]))}
+    else:
+        cible = revenu * RYTHMES.get(r["rythme"], RYTHMES["normal"])[1]
+    marge = revenu - depense
+    couper = max(0.0, cible - marge)
+    envies = {k: v for k, v in cats.items() if k not in BESOINS}
+    souples = {**envies, **({"Épicerie": cats["Épicerie"]} if "Épicerie" in cats else {})}   # l'épicerie, au plus 10 %
+    maxi = {k: v * (0.1 if k == "Épicerie" else COUPE_MAX) for k, v in souples.items()}
+    part = min(1.0, couper / sum(maxi.values())) if couper and maxi else 0.0
+    budgets = {k: v - maxi.get(k, 0) * part for k, v in cats.items()}
+    arrondi = lambda v: float(int(v / 5 + (0.999 if part == 0 else 0.5)) * 5) or 5.0  # noqa: E731
+    r["categories"] = [{"nom": k, "avant": round(v), "budget": arrondi(budgets[k]), "besoin": k in BESOINS} for k, v in sorted(cats.items(), key=lambda t: -t[1])]
+    possible = max(0.0, marge + sum(maxi.values()) * part)
+    r.update(cible=round(cible), epargne=round(min(cible, possible)), semaine=round(min(cible, possible) / 4.345), manque=round(max(0.0, cible - possible)))
+    if ob and r["objectif"]["reste"] <= 0:
+        return {**r, "etat": "atteint", "message": f"Bravo, ton objectif « {ob['nom']} » est atteint !"}
+    if possible <= 0:
+        r.update(etat="deficit", epargne=0, semaine=0, message=f"En ce moment, tu dépenses environ {_argent(round(depense - revenu))} $ de plus que tu gagnes par mois. Avant d'économiser, il faut fermer ce trou. "
+                 "Une ACEF de ta région peut regarder ton budget avec toi, gratuitement ou à petit prix.")
+    elif r["manque"] > max(5, 0.03 * cible):
+        r["etat"] = "serre"
+        if ob:
+            m2 = r["objectif"]["reste"] / possible
+            quand = date.today() + timedelta(days=round(m2 * 30.4)) if m2 < 600 else None
+            r["message"] = (f"{_argent(round(cible))} $ par mois, c'est trop serré : tu peux viser environ {_argent(round(possible))} $. "
+                            + (f"À ce rythme, tu y arrives vers {MOIS[quand.month - 1]} {quand.year}." if quand else "Il faudrait un objectif plus petit."))
+        else:
+            r["message"] = f"Vise environ {_argent(round(possible))} $ par mois. Plus que ça, ce serait trop serré."
+    else:
+        r.update(etat="ok", message=f"Mets {_argent(round(cible))} $ de côté par mois, environ {_argent(round(cible / 4.345))} $ par semaine."
+                 + (f" Pour y arriver, il faut couper environ {_argent(round(couper))} $ par mois." if couper >= 5 else " Tu peux le faire sans rien couper."))
+    if h["jours"] < 14:   # il manque l'épicerie, l'auto, les sorties… : on ne promet rien
+        r.update(etat="ebauche", message=f"Première idée : vise {_argent(r['epargne'])} $ par mois, environ {_argent(r['semaine'])} $ par semaine. "
+                 "Il me manque encore tes autres dépenses, alors note-les pendant 2 semaines et je vais ajuster.")
+    # ce qui reste à dépenser d'ici la fin du mois, une fois l'épargne et les dépenses fixes enlevées
+    (a, b), now = _mois(), datetime.now().astimezone()
+    fixe = sum(v for k, v in cats.items() if k in FIXES)
+    libre = revenu - fixe - r["epargne"] - sum(x["montant"] for x in d["liste"] if x["cat"] not in FIXES and a <= datetime.fromisoformat(x["t"]) < b)
+    jours = max(1, (b.date() - now.date()).days)
+    r.update(libre=round(libre), jour=round(max(0, libre) / jours), jours_restants=jours)
+    if h["jours"] < 30:
+        r["note"] = f"Basé sur {h['jours']} jours de dépenses : ça va devenir plus juste avec le temps."
+    return r
+
+
+def regler_plan(**k) -> None:
+    d = _depenses()
+    pl = d["plan"]
+    for nom in ("revenu", "fixes"):
+        if nom in k:
+            if not 0 <= k[nom] <= 1_000_000:
+                raise ValueError(nom)
+            pl[nom] = round(k[nom], 2)
+    if k.get("rythme") in RYTHMES:
+        pl["rythme"] = k["rythme"]
+    if "objectif" in k:
+        o = k["objectif"]
+        if o is None:
+            pl.pop("objectif", None)
+        else:
+            if not 0 < o["montant"] <= 10_000_000 or date.fromisoformat(o["date"]) <= date.today():
+                raise ValueError("objectif")
+            if (pl.get("objectif") or {}).get("nom") not in (None, o["nom"]) and pl.get("versements"):
+                pl["anciens"] = [*pl.get("anciens", [])[-19:], {"objectif": pl["objectif"], "versements": pl["versements"]}]   # rien n'est perdu
+                pl["versements"] = []
+            pl["objectif"] = {"nom": o["nom"].strip()[:40] or "Économies", "montant": round(o["montant"], 2), "date": o["date"]}
+    if "versement" in k:
+        if not 0 < abs(k["versement"]) <= 1_000_000:
+            raise ValueError("versement")
+        pl["versements"] = [*pl.get("versements", [])[-499:], {"t": datetime.now().astimezone().isoformat(timespec="seconds"), "montant": round(k["versement"], 2)}]
+    d["plan"] = pl
+    _save(DEPENSES, d)
+
+
+def appliquer_plan() -> str:
+    r = plan_economies()
+    if not r["categories"]:
+        return r["message"]
+    d = _depenses()
+    d["budgets"].update({c["nom"]: c["budget"] for c in r["categories"]})
+    _save(DEPENSES, d)
+    return "C'est fait : tes budgets suivent le plan. Je t'avertis quand tu approches d'une limite."
+
+
+Q_PLAN = re.compile(r"\b(?:plan|budget)\b.*\b(?:economi\w*|epargn\w*)\b|\b(?:fais|cree|prepare|donne|propose)\b.*\b(?:un |mon )(?:plan de |plan )?budget\b|\bcomment\b.*\b(?:economiser|epargner|mieux gerer mon argent|me budgeter)\b"
+                    r"|\bmon plan (?:d.|de )(?:economies?|epargne)\b|\b(?:conseils?|trucs?|astuces?|facons?|idees?)\b.*\b(?:economiser|epargner|budgeter|budget)\b|\baide[- ]moi a (?:economiser|epargner|budgeter|me budgeter)\b")
+Q_REVENU = re.compile(r"\b(?:je gagne|mon revenu est(?: de)?|ma paye est(?: de)?|mon salaire est(?: de)?|je fais)\s+(?:environ |a peu pres )?" + _ARGENT + r"\s*(?P<p>(?:net )?(?:par|aux|a la|chaque|toutes les|/)\s*\w+(?:\s\w+)?)")
+Q_OBJECTIF = re.compile(r"\bje (?:veux|voudrais|aimerais|dois)\s+(?:economiser|epargner|ramasser|mettre de cote)\s+" + _ARGENT + r"(?P<r>.*)$")
+Q_COTE = re.compile(r"\bj.ai (?:mis|economise|epargne|ramasse)\s+" + _ARGENT + r"(?:\s+de cote)?")
+Q_AVANCE = re.compile(r"\b(?:ou en est|ou j.en suis|comment avance|comment va)\b.*\b(?:objectif|economies|epargne)\b|\bcombien\b.*\b(?:mis de cote|economise|epargne)\b")
+Q_LIBRE = re.compile(r"\bcombien\b.*\b(?:je peux|puis-je|me reste a) depenser\b|\bcombien il me reste a depenser\b")
+
+
+def _date_visee(t: str) -> date | None:
+    auj = date.today()
+    if m := re.search(r"\b(?:dans|en) (\d+|un|deux|trois|quatre|cinq|six|huit|dix) (mois|ans?|semaines?)\b", t):
+        n = _num(m.group(1))
+        return auj + timedelta(days=round(n * (30.4 if m.group(2) == "mois" else 7 if m.group(2).startswith("s") else 365)))
+    if re.search(r"\bfin de l.annee\b", t):
+        return date(auj.year if auj.month < 12 else auj.year + 1, 12, 31)
+    noms = [_sans_accents(x) for x in MOIS]
+    if m := re.search(r"\b(?:(\d{1,2})(?:er)? )?(" + "|".join(noms) + r")(?: (\d{4}))?\b", t):
+        mois, jour = noms.index(m.group(2)) + 1, min(28, int(m.group(1) or 1))
+        an = int(m.group(3)) if m.group(3) else auj.year
+        d = date(an, mois, max(1, jour))
+        return d if d > auj or m.group(3) else date(an + 1, mois, max(1, jour))
+    if re.search(r"\bnoel\b", t):
+        d = date(auj.year, 12, 24)
+        return d if d > auj else date(auj.year + 1, 12, 24)
+    return None
+
+
+def gerer_plan(q: str, a: str) -> str | None:
+    val = lambda m: _nombre(m.group("m")) + (int(m.group("c")) / 100 if m.group("c") else 0)  # noqa: E731
+    if m := Q_REVENU.search(a):
+        v, p_ = val(m), m.group("p")
+        fois = 26 / 12 if re.search(r"deux semaines|2 semaines", p_) else 52 / 12 if "semaine" in p_ else 1 / 12 if re.search(r"\ban\b|annee", p_) else 1 if "mois" in p_ else 0
+        if not fois:
+            return None
+        regler_plan(revenu=v * fois)
+        r = plan_economies()
+        return f"C'est noté : environ {_argent(round(v * fois))} $ par mois. " + r["message"]
+    if m := Q_OBJECTIF.search(a):
+        t, i = m.group("r"), m.start("r")
+        fin = _date_visee(t)
+        k = re.search(r"\bpour\s+(?:un |une |le |la |l.|les |mon |ma |mes |des |m.acheter (?:un |une )?|acheter (?:un |une )?)?(?P<x>[a-z][a-z' -]+?)\s*(?=\b(?:d.ici|avant|dans|en|pour)\b|[.,!?]|$)", t)
+        nom = q[i + k.start("x"):i + k.end("x")].strip() if k and k.group("x").strip() not in [_sans_accents(x) for x in MOIS] else "Économies"
+        try:
+            regler_plan(objectif={"nom": nom[0].upper() + nom[1:], "montant": val(m), "date": (fin or date.today() + timedelta(days=365)).isoformat()})
+        except ValueError:
+            return "Je n'ai pas compris l'objectif. Dis par exemple : je veux économiser 2 000 dollars d'ici juillet pour un voyage."
+        fin = fin or date.today() + timedelta(days=365)
+        return f"Objectif noté : {_argent(val(m))} $ pour {nom}, d'ici {fin.day}{'er' if fin.day == 1 else ''} {MOIS[fin.month - 1]} {fin.year}. " + plan_economies()["message"]
+    if (m := Q_COTE.search(a)) and ("de cote" in a or "economise" in a or "epargne" in a):
+        regler_plan(versement=val(m))
+        o, r = _depenses()["plan"].get("objectif"), plan_economies()
+        return f"Bravo ! {_argent(val(m))} $ de plus de côté. Total : {_argent(r['mis'])} $" + (f" sur {_argent(o['montant'])} $ pour {o['nom']}." if o else ".")
+    if Q_AVANCE.search(a):
+        o, r = _depenses()["plan"].get("objectif"), plan_economies()
+        return (f"Tu as mis {_argent(r['mis'])} $ de côté" + (f" sur {_argent(o['montant'])} $ pour {o['nom']}. " if o else ". ") + (r["message"] if r["etat"] in ("ok", "serre", "atteint") else "")).strip()
+    if Q_LIBRE.search(a):
+        r = plan_economies()
+        if "libre" not in r:
+            return r["message"]
+        return (f"D'ici la fin du mois, il te reste environ {_argent(r['libre'])} $ à dépenser, soit {_argent(r['jour'])} $ par jour, une fois ton épargne et tes factures enlevées." if r["libre"] > 0
+                else f"Tu as dépassé ton plan d'environ {_argent(-r['libre'])} $ ce mois-ci.")
+    if Q_PLAN.search(a):
+        r = plan_economies()
+        coupes = [c for c in r["categories"] if c["avant"] - c["budget"] >= 5][:3]
+        return " ".join(x for x in (r["message"], "Je couperais surtout : " + ", ".join(f"{c['nom']}, de {_argent(c['avant'])} à {_argent(c['budget'])} $" for c in coupes) + "." if coupes else "",
+                                    r["astuces"][0] if r["astuces"] and r["etat"] != "revenu" else "", "Le plan complet est dans l'appli, sous Dépenses." if r["categories"] else "") if x)
+    return None
+
+
+def point_semaine() -> str:
+    """Le dimanche soir, si un plan existe : où il en est, en deux phrases."""
+    r, now = plan_economies(), datetime.now().astimezone()
+    if "libre" not in r:
+        return ""
+    l = [x for x in _depenses()["liste"] if now - timedelta(days=7) <= datetime.fromisoformat(x["t"]) <= now and x["cat"] not in FIXES]
+    return (f"Cette semaine, tu as dépensé {_argent(round(sum(x['montant'] for x in l)))} $ hors loyer et factures. "
+            + (f"Il te reste environ {_argent(r['jour'])} $ par jour d'ici la fin du mois." if r["libre"] > 0 else f"Tu dépasses ton plan d'environ {_argent(-r['libre'])} $ ce mois-ci.")
+            + (f" N'oublie pas de mettre {_argent(r['semaine'])} $ de côté." if r.get("semaine") else ""))
+
+
 def dire_argent(a: str) -> str | None:
     """« C'est quoi mon solde ? », « Combien j'ai reçu ce mois-ci ? », « Mes dernières transactions »."""
     if re.search(r"\bmon solde\b|\bcombien\b.*\b(?:reste|ai)\b.*\b(?:dans mon compte|en banque|a la banque)\b", a):
@@ -1682,7 +1941,7 @@ def gerer_depenses(q: str) -> str | None:
     a = _sans_accents(q)
     if len(a) != len(q):   # les positions doivent correspondre pour garder les accents
         q = a
-    if (r := dire_argent(a)) is not None:
+    if (r := gerer_plan(q, a)) is not None or (r := dire_argent(a)) is not None:
         return r
     if DEP_EFFACE.search(a):
         d = _depenses()
@@ -2477,6 +2736,8 @@ def ecran_telephone(q: str) -> tuple[str, str] | None:
         return "lecon", f"Cours {d['n']} : {d['titre']}. {d['texte']}"
     if re.search(r"^(?:jarvis\W+)?(?:ouvre|montre)(?:[- ]moi)? (?:mes|les) depenses\W*$", a):
         return "depenses", "Voici tes dépenses."
+    if re.search(r"^(?:jarvis\W+)?(?:ouvre|montre)(?:[- ]moi)? (?:mon|le) (?:plan|budget)(?: d.economies?)?\W*$", a):
+        return "plan", "Voici ton plan."
     if re.search(r"^(?:jarvis\W+)?(?:ouvre|montre)(?:[- ]moi)? (?:mes|les) habitudes\W*$", a):
         return "habitudes", "Voici tes habitudes."
     if Q_LECON.search(a):
@@ -4303,7 +4564,7 @@ NOTIFS, PUSH = HOME / "notifications.json", HOME / "push.json"
 PUSH_HOTES = ("web.push.apple.com", "fcm.googleapis.com", "updates.push.services.mozilla.com")
 TYPES_NOTIFS = {"courriel": "Nouveaux courriels", "resume": "Résumés matin et soir", "meteo": "Alertes météo",
                 "hockey": "Résultats des Canadiens", "cours": "Cours de trading du jour", "conseil": "Conseils de Jarvis", "or": "Gros mouvements de l'or",
-                "habitude": "Rappels de mes habitudes", "argent": "Budgets presque atteints"}
+                "habitude": "Rappels de mes habitudes", "argent": "Budgets et plan d'économies"}
 
 
 def telegram_actif() -> bool:
@@ -5549,6 +5810,15 @@ async def watcher(app) -> None:
         except Exception as exc:  # noqa: BLE001
             print(f"Or : {exc}", flush=True)
 
+        try:  # plan d'économies : le point du dimanche, à 18 h
+            if now.weekday() == 6 and now.hour == 18 and etat.get("point_argent") != aujourd and _depenses()["plan"]:
+                etat["point_argent"] = aujourd
+                _save(ETAT, etat)
+                if t := await asyncio.to_thread(point_semaine):
+                    await annoncer(app.bot, t, "argent", "Ton argent cette semaine", "plan")
+        except Exception as exc:  # noqa: BLE001
+            print(f"Plan d'économies : {exc}", flush=True)
+
         try:  # habitudes pas encore faites, à l'heure choisie
             dites = etat.get("habitudes", {})
             for h in voir_habitudes():
@@ -6020,6 +6290,7 @@ PAGE_AUTO = r"""<!doctype html>
 <main id="vDepenses" class="vue" hidden>
   <div class="entete"><div><h1>Dépenses</h1><div class="sous" id="dMois"></div></div><div style="display:flex;gap:8px"><button class="petit" id="dAvant" aria-label="Mois d'avant">‹</button><button class="petit" id="dApres" aria-label="Mois d'après">›</button></div></div>
   <div class="bloc texte"><div class="total chiffres" id="dTotal">–</div><div class="sous" id="dCompare"></div><div id="dCats"></div></div>
+  <button class="grandBouton dyn" data-vue="plan">Mon plan d'économies</button>
   <div class="bloc texte"><form id="dForm"><div class="champs" style="grid-template-columns:1fr 2fr"><label>Montant<input id="dMontant" inputmode="decimal" autocomplete="off" placeholder="45"></label><label>Où ou quoi<input id="dOu" autocomplete="off" placeholder="IGA"></label></div>
     <button class="grandBouton">Noter la dépense</button></form><div class="sous" style="font-size:14px">Ou dites : « J'ai dépensé 45 $ chez IGA »</div></div>
   <div class="bloc" id="dListe" hidden></div>
@@ -6030,6 +6301,21 @@ PAGE_AUTO = r"""<!doctype html>
   <div id="svIncompris" hidden><h2>Pas compris</h2><div class="bloc" id="svIncListe"></div><button class="grandBouton second dyn" id="svIncVider">Effacer ces messages</button></div>
   <h2>Budget par mois</h2>
   <div class="bloc texte"><form id="dBudget" class="champs" style="grid-template-columns:1.4fr 1fr auto;align-items:end"><label>Catégorie<select id="dbCat"></select></label><label>Montant<input id="dbMontant" inputmode="decimal" autocomplete="off" placeholder="400"></label><button class="petit" style="min-height:44px">OK</button></form><div class="sous" style="font-size:13.5px;margin-top:8px">Laissez le montant vide pour enlever un budget.</div></div>
+</main>
+
+<main id="vPlan" class="vue" hidden>
+  <div class="entete"><div><h1>Mon plan</h1><div class="sous" id="plSous"></div></div></div>
+  <div class="bloc texte"><div id="plMessage" style="font-size:19px;line-height:1.4"></div><div class="sous" id="plLibre"></div></div>
+  <div id="plObjBloc" hidden><h2 id="plObjNom"></h2><div class="bloc texte"><div class="barreStat"><span id="plObjTexte"></span><b class="chiffres" id="plObjPct"></b><small id="plObjReste"></small><i id="plObjBarre"></i></div>
+    <form id="plVerse" class="champs" style="grid-template-columns:1fr auto;align-items:end"><label>J'ai mis de côté<input id="plMis" inputmode="decimal" autocomplete="off" placeholder="50"></label><button class="petit" style="min-height:44px">Ajouter</button></form><button class="petit" id="plSans" style="margin-top:12px">Enlever cet objectif</button></div></div>
+  <div id="plCatBloc" hidden><h2>Budget proposé</h2><div class="bloc" id="plCats"></div><button class="grandBouton dyn" id="plAppliquer">Utiliser ces budgets</button></div>
+  <div id="plAstBloc" hidden><h2>Façons d'économiser</h2><div class="bloc" id="plAstuces"></div></div>
+  <h2>Mes chiffres</h2>
+  <div class="bloc texte"><form id="plProfil"><div class="champs" style="grid-template-columns:1fr 1fr"><label>Revenu par mois<input id="plRevenu" inputmode="decimal" autocomplete="off" placeholder="2 800"></label><label>Loyer et factures<input id="plFixes" inputmode="decimal" autocomplete="off" placeholder="1 200"></label></div><button class="grandBouton">Calculer mon plan</button></form><div class="sous" id="plSource" style="font-size:13.5px"></div></div>
+  <div id="plRythmeBloc"><h2>Rythme</h2><div class="segments" id="plRythme"></div></div>
+  <h2>Mon objectif</h2>
+  <div class="bloc texte"><form id="plObjectif"><label class="champs" style="display:block">Pour quoi ?<input id="plNom" maxlength="40" autocomplete="off" placeholder="Voyage"></label><div class="champs" style="grid-template-columns:1fr 1.3fr;margin-top:10px"><label>Montant<input id="plMontant" inputmode="decimal" autocomplete="off" placeholder="2 000"></label><label>Pour quand<input id="plDate" type="date"></label></div><button class="grandBouton second">Enregistrer l'objectif</button></form></div>
+  <div class="sous" style="font-size:13.5px" id="plNote"></div>
 </main>
 
 <main id="vHabitudes" class="vue" hidden>
@@ -6304,7 +6590,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) setT
 /* ---------- Menu ---------- */
 // La page d'un sujet doit s'ouvrir depuis n'importe quel onglet, pas seulement l'accueil.
 ['balayage', 'sujet', 'visionneuse'].forEach(i => $('appli').appendChild($(i)));
-const vues = { accueil:'vAccueil', discussion:'vDiscussion', listes:'vListes', pc:'vPc', reglages:'vReglages', trading:'vTrading', papier:'vPapier', char:'vChar', traduire:'vTraduire', lecon:'vLecon', messages:'vMessages', depenses:'vDepenses', habitudes:'vHabitudes', focus:'vFocus' };
+const vues = { accueil:'vAccueil', discussion:'vDiscussion', listes:'vListes', pc:'vPc', reglages:'vReglages', trading:'vTrading', papier:'vPapier', char:'vChar', traduire:'vTraduire', lecon:'vLecon', messages:'vMessages', depenses:'vDepenses', habitudes:'vHabitudes', focus:'vFocus', plan:'vPlan' };
 const ouvertures = {};   // ce qu'il faut charger en ouvrant une vue
 function montrer(v) {
   if (v === 'photos') { if (!sujetOuvert || sujetOuvert !== 'photos') { ouvrirSujet({ id: '', titre: 'Photos' }); sujetOuvert = 'photos'; } }
@@ -6603,6 +6889,22 @@ async function agirDep(b) { try { const d = await poster('/depenses?mois=' + dDe
 $('dAvant').onclick = () => { if (dDecale > -24) { dDecale--; ouvertures.depenses(); } }; $('dApres').onclick = () => { if (dDecale < 0) { dDecale++; ouvertures.depenses(); } };
 $('dForm').onsubmit = async e => { e.preventDefault(); if (!$('dMontant').value.trim()) { toast('Écrivez le montant'); return; } if (await agirDep({ action:'ajouter', montant:$('dMontant').value, ou:$('dOu').value })) { $('dMontant').value = $('dOu').value = ''; document.activeElement.blur(); } };
 $('dBudget').onsubmit = async e => { e.preventDefault(); if (await agirDep({ action:'budget', cat:$('dbCat').value, montant:$('dbMontant').value })) { toast('Budget enregistré'); $('dbMontant').value = ''; document.activeElement.blur(); } };
+
+/* ---------- Plan d'économies ---------- */
+ouvertures.plan = async () => { try { dessinerPlan(await lire('/plan')); } catch (e) { toast('Le PC ne répond pas'); } };
+function dessinerPlan(d) { if (d.erreur) { toast(d.erreur); } else if (d.dit) toast(d.dit); const o = d.objectif, c = d.categories.length > 0;
+  $('plMessage').textContent = d.message; $('plSous').textContent = d.revenu ? `Revenu ${sous(Math.round(d.revenu))} · dépenses environ ${sous(d.depense)}` : ''; $('plLibre').textContent = d.libre == null || d.etat === 'deficit' ? '' : d.libre > 0 ? `Il vous reste environ ${sous(d.jour)} par jour d'ici la fin du mois` : `Plan dépassé d'environ ${sous(-d.libre)} ce mois-ci`;
+  $('plObjBloc').hidden = !o; $('plRythmeBloc').hidden = !!o; if (o) { $('plObjNom').textContent = o.nom; $('plObjTexte').textContent = `${sous(d.mis)} sur ${sous(o.montant)}`; $('plObjPct').textContent = o.pct + ' %'; $('plObjReste').textContent = 'D\'ici le ' + new Date(o.date + 'T12:00').toLocaleDateString('fr-CA', { day:'numeric', month:'long', year:'numeric' }); $('plObjBarre').style.cssText = `--p:${Math.max(0, o.pct)}%;--c:var(--vert)`; }
+  $('plCatBloc').hidden = !c; $('plCats').innerHTML = d.categories.map(x => `<div class="rang"><span>${esc(x.nom)}<small>${x.avant - x.budget >= 5 ? 'En ce moment ' + sous(x.avant) + ' · couper ' + sous(Math.round(x.avant - x.budget)) : 'Garder comme c\'est'}</small></span><b class="chiffres" style="${x.avant - x.budget >= 5 ? 'color:var(--amber)' : ''}">${sous(x.budget)}</b></div>`).join('');
+  $('plAstBloc').hidden = !c; $('plAstuces').innerHTML = d.astuces.map(t => `<div class="rang"><span>${esc(t)}</span></div>`).join('');
+  if (document.activeElement !== $('plRevenu')) $('plRevenu').value = d.revenu ? Math.round(d.revenu) : ''; if (document.activeElement !== $('plFixes')) $('plFixes').value = d.fixes || ''; $('plSource').textContent = d.source === 'moyenne de tes dépôts' ? 'Revenu calculé avec vos dépôts. Corrigez-le au besoin.' : 'Après impôt. Laissez « Loyer et factures » vide si Jarvis les note déjà.';
+  $('plRythme').innerHTML = Object.entries(d.rythmes).map(([k, n]) => `<button data-r="${k}" aria-pressed="${k === d.rythme}">${esc(n)}</button>`).join(''); $('plNote').textContent = (d.note ? d.note + ' ' : '') + 'Ce sont des calculs sur vos chiffres, pas l\'avis d\'un conseiller financier.'; }
+async function agirPlan(b) { try { const d = await poster('/plan', b); dessinerPlan(d); return !d.erreur; } catch (e) { toast('Le PC ne répond pas'); return false; } }
+$('plProfil').onsubmit = async e => { e.preventDefault(); document.activeElement.blur(); if (!$('plRevenu').value.trim()) { toast('Écrivez votre revenu par mois'); return; } if (await agirPlan({ action:'profil', revenu:$('plRevenu').value, fixes:$('plFixes').value })) $('defile').scrollTop = 0; };
+$('plRythme').onclick = e => { const b = e.target.closest('[data-r]'); if (b) agirPlan({ action:'rythme', rythme:b.dataset.r }); };
+$('plObjectif').onsubmit = async e => { e.preventDefault(); document.activeElement.blur(); if (!$('plMontant').value.trim() || !$('plDate').value) { toast('Écrivez le montant et la date'); return; } if (await agirPlan({ action:'objectif', nom:$('plNom').value, montant:$('plMontant').value, date:$('plDate').value })) { $('plNom').value = $('plMontant').value = $('plDate').value = ''; $('defile').scrollTop = 0; } };
+$('plVerse').onsubmit = async e => { e.preventDefault(); document.activeElement.blur(); if ($('plMis').value.trim() && await agirPlan({ action:'versement', montant:$('plMis').value })) $('plMis').value = ''; };
+$('plAppliquer').onclick = () => agirPlan({ action:'appliquer' }); let plPret = 0; $('plSans').onclick = () => { if (Date.now() - plPret > 4000) { plPret = Date.now(); toast('Touchez encore pour l\'enlever'); return; } plPret = 0; agirPlan({ action:'sans_objectif' }); };
 
 /* ---------- Habitudes ---------- */
 const J7 = ['L', 'M', 'M', 'J', 'V', 'S', 'D'], J7L = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
@@ -8735,7 +9037,7 @@ def build_web_app():
     from aiohttp import web
 
     allowed_hosts = {f"localhost:{WEB_PORT}", f"127.0.0.1:{WEB_PORT}", f"[::1]:{WEB_PORT}"}
-    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire", "/notifs", "/icone.png", "/sw.js", "/manifest.webmanifest", "/mavoix", "/ecoute", "/monnom", "/alertes", "/sauvegarde", "/depenses", "/habitudes", "/concentration", "/personnalite", "/argent-lien"}
+    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire", "/notifs", "/icone.png", "/sw.js", "/manifest.webmanifest", "/mavoix", "/ecoute", "/monnom", "/alertes", "/sauvegarde", "/depenses", "/habitudes", "/concentration", "/personnalite", "/argent-lien", "/plan"}
 
     @web.middleware
     async def securite(request, handler):
@@ -9161,6 +9463,28 @@ def build_web_app():
             print(f"Apprendre « Jarvis » : {exc}", flush=True)
             return web.json_response({"erreur": f"Ça n'a pas marché ({str(exc)[:120]})."})
 
+    async def plan(request):
+        r = {}
+        if request.method == "POST":
+            b = await request.json()
+            try:
+                if b.get("action") == "profil":
+                    regler_plan(revenu=_nombre(b["revenu"]) if str(b.get("revenu") or "").strip() else 0, fixes=_nombre(b["fixes"]) if str(b.get("fixes") or "").strip() else 0)
+                elif b.get("action") == "rythme":
+                    regler_plan(rythme=b.get("rythme"))
+                elif b.get("action") == "objectif":
+                    regler_plan(objectif={"nom": str(b.get("nom") or ""), "montant": _nombre(b["montant"]), "date": str(b["date"])})
+                elif b.get("action") == "sans_objectif":
+                    regler_plan(objectif=None)
+                elif b.get("action") == "versement":
+                    regler_plan(versement=_nombre(b["montant"]))
+                elif b.get("action") == "appliquer":
+                    r = {"dit": appliquer_plan()}
+            except (KeyError, ValueError, TypeError) as exc:
+                r = {"erreur": "Vérifie le montant et la date (dans le futur)." if b.get("action") == "objectif" else "Vérifie le montant."}
+                print(f"Plan : {exc}", flush=True)
+        return web.json_response({**plan_economies(), **r})
+
     async def argent(request):
         """Reçoit le texte d'une notification (banque ou Portefeuille) envoyé par l'app Raccourcis."""
         import hmac
@@ -9528,7 +9852,7 @@ def build_web_app():
                     web.get("/trades", trades), web.post("/trades", trades), web.get("/lecon", lecon), web.post("/lecon", lecon),
                     web.get("/notifs", notifs), web.post("/notifs", notifs), web.get("/icone.png", fichier_appli), web.get("/sw.js", fichier_appli),
                     web.get("/manifest.webmanifest", fichier_appli), web.get("/mavoix", ma_voix), web.post("/mavoix", ma_voix), web.post("/papier", papier), web.post("/agenda", agenda_ajout), web.post("/traduire", traduction), web.get("/ws", ws_handler), web.get("/ecoute", ecoute_telephone), web.get("/monnom", mon_nom), web.post("/monnom", mon_nom),
-                    web.get("/alertes", alertes), web.post("/alertes", alertes), web.get("/sauvegarde", sauvegarde), web.post("/sauvegarde", sauvegarde), web.post("/argent", argent), web.get("/argent-lien", argent_lien), web.post("/argent-lien", argent_lien),
+                    web.get("/alertes", alertes), web.post("/alertes", alertes), web.get("/sauvegarde", sauvegarde), web.post("/sauvegarde", sauvegarde), web.post("/argent", argent), web.get("/plan", plan), web.post("/plan", plan), web.get("/argent-lien", argent_lien), web.post("/argent-lien", argent_lien),
                     *[f(u, h) for u, h in (("/depenses", depenses), ("/habitudes", habitudes), ("/concentration", concentration), ("/personnalite", personnalite)) for f in (web.get, web.post)]])
     return app
 
