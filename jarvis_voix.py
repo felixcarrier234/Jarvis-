@@ -4909,7 +4909,7 @@ PAGE_AUTO = r"""<!doctype html>
 
   .cloche { width:42px; height:42px; border:0; border-radius:50%; background:var(--panel); display:grid; place-items:center; position:relative; } .cloche.neuf::after { content:""; position:absolute; top:7px; right:8px; width:10px; height:10px; border-radius:50%; background:var(--amber); }
   .choixQ button { display:block; width:100%; text-align:left; background:var(--panel2); border:0; border-radius:14px; padding:14px 15px; margin-top:8px; font-size:16px; min-height:50px; } .choixQ .bon { background:#15543f; } .choixQ .faux { background:#5a2a2a; }
-  .grandBouton[hidden], pre[hidden], h2[hidden], .bloc[hidden], .sSaisie[hidden] { display:none !important; }
+  .grandBouton[hidden], .rang[hidden], pre[hidden], h2[hidden], .bloc[hidden], .sSaisie[hidden] { display:none !important; }
   .grandBouton { display:flex; align-items:center; justify-content:center; gap:10px; width:100%; min-height:58px; border:0; border-radius:18px; background:#0b5c7d; color:#fff; font-size:17px; font-weight:600; margin:10px 0; }
   .grandBouton.second { background:var(--panel2); font-weight:500; } .grandBouton:disabled { opacity:.55; } .bloc.texte { padding:15px 16px; } .bloc.texte p { margin:0 0 10px; } .bloc.texte p:last-child { margin:0; }
   .total { font-size:36px; font-weight:700; letter-spacing:-.02em; } #tCourbe { width:100%; height:70px; display:block; margin-top:8px; }
