@@ -75,6 +75,11 @@ Il lit tes courriels, connaît ton agenda, te rappelle tes rendez-vous et te fai
 - **Sauvegardes** : chaque nuit dès 3 h, 14 gardées, dans `~/.openjarvis/sauvegardes` et Documents/Sauvegardes Jarvis ; copie sur le cell et restauration dans Réglages. Sans mots de passe ni clés.
 - **Statistiques de trading** : page Trading, ou « Analyse mon trading » (gains cumulés, moments, erreurs qui reviennent).
 - **Alertes de prix** : « Avertis-moi si l'or touche 3 700 », « Mes alertes de prix », « Annule mon alerte de prix à 3 700 ».
+- **Dépenses** : « J'ai dépensé 45 $ chez IGA », « Combien j'ai dépensé ce mois-ci ? », « Mon budget d'épicerie est de 400 $ par mois ».
+- **Habitudes** : « Nouvelle habitude : m'entraîner tous les jours à 18 h », « Je me suis entraîné », « Mes habitudes ».
+- **Mode concentration** : « 45 minutes de travail » (messages gardés pour après, musique, pause) ; « Arrête la concentration ».
+- **Personnalité** : Réglages (ton, humour, comment il t'appelle), ou « Sois plus drôle », « Appelle-moi … ».
+- **Voir l'écran** : « C'est quoi cette erreur ? », « Regarde mon écran ». Seulement sur demande ; image lue par l'IA locale, jamais enregistrée.
 - **Mode jeu** : quand un jeu est lancé (Steam, Epic, Riot, Xbox, Battle.net…), Jarvis libère la carte graphique, répond avec une petite IA sur le processeur et se tait sur les haut-parleurs ; retour automatique à la fermeture du jeu. Aussi « mode jeu » / « j'ai fini de jouer » / `/jeu`. Hors jeu, l'IA libère la carte graphique après 10 min sans question (réglable).
 - **Google Agenda en écriture** (après `~/.jarvis-voix/bin/python ~/jarvis_voix.py google`) : « Ajoute dentiste mardi à 14 h à mon agenda », « Mets dans mon agenda : souper avec Julie vendredi de 18 h à 21 h », « Prends-moi un rendez-vous chez le coiffeur jeudi à 16 h pendant une heure », « Déplace le dentiste à jeudi », « Annule mon rendez-vous chez le dentiste ». Toujours confirmé avant d'écrire. L'agenda est aussi lu en temps réel (plus de délai de l'adresse iCal).
 - **Répondre aux courriels** : « Réponds à Amélie que je serai là samedi », ou « Réponds à Amélie » (il résume et demande quoi répondre), ou « Écris un courriel à nom@exemple.com pour dire que … ». Il lit le brouillon et n'envoie qu'après « oui » (boutons ✅/❌ sur Telegram). Envoi par Gmail (même mot de passe d'application).
