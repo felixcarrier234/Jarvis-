@@ -30,7 +30,7 @@ import sys
 import threading
 import time
 
-VERSION = "2026.12.27.3"
+VERSION = "2026.12.27.4"
 
 MARGE = 0.22          # bord de l'image qu'on n'a pas besoin d'atteindre pour aller au bord de l'ecran
 PINCE_ON, PINCE_OFF = 0.30, 0.43   # distance pouce-doigt / taille de la main
@@ -82,9 +82,9 @@ class Suivi:
         self.liste = []       # une entree par main : points p, derniere fois vue t
 
     def __call__(self, mains, t, ratio=4 / 3):
-        ecart = lambda a, b: sum(math.hypot((q[0] - r[0]) * ratio, q[1] - r[1]) for q, r in zip(a, b)) / len(a)
+        ecart = lambda a, b: ecart_mains(a, b, ratio)
         centre = lambda p: (sum(q[0] for q in p) / len(p), sum(q[1] for q in p) / len(p))
-        taille = lambda p: max(0.03, math.hypot((p[0][0] - p[9][0]) * ratio, p[0][1] - p[9][1]))
+        taille = lambda p: taille_main(p, ratio)
         uniques = []
         for p in mains:
             if all(ecart(p, q) > 0.45 * min(taille(p), taille(q)) for q in uniques):
@@ -113,6 +113,101 @@ class Suivi:
 
     def vues(self):
         return [m["p"] for m in self.liste if m["t"] == self.t]
+
+
+def creer_detecteur(precis, seuil=0.4):
+    """MediaPipe pour deux mains : le detecteur rapide pour TROUVER les mains (il voit mieux les petites et celles au bord),
+    et le modele precis pour placer les points. Retourne (traiter, fermer)."""
+    import mediapipe as mp
+
+    if precis:
+        try:
+            from mediapipe.framework import calculator_pb2
+            from mediapipe.python.solution_base import SolutionBase
+
+            plan = calculator_pb2.CalculatorGraphConfig()
+            with open(os.path.join(os.path.dirname(mp.__file__), "modules", "hand_landmark", "hand_landmark_tracking_cpu.binarypb"), "rb") as f:
+                plan.ParseFromString(f.read())
+            for noeud in plan.node:
+                if noeud.calculator == "PalmDetectionCpu":
+                    noeud.input_side_packet[:] = ["MODEL_COMPLEXITY:trouver" if q.startswith("MODEL_COMPLEXITY") else q
+                                                  for q in noeud.input_side_packet]
+            plan.input_side_packet.append("trouver")
+            d = SolutionBase(graph_config=plan, outputs=["multi_hand_landmarks"],
+                             side_inputs={"model_complexity": 1, "trouver": 0, "num_hands": 2, "use_prev_landmarks": True},
+                             calculator_params={"palmdetectioncpu__TensorsToDetectionsCalculator.min_score_thresh": seuil,
+                                                "handlandmarkcpu__ThresholdingCalculator.threshold": 0.5})
+            return (lambda image: d.process({"image": image}).multi_hand_landmarks or []), d.close
+        except Exception as exc:
+            print(f"Detecteur simple utilise ({exc})", flush=True)
+    d = mp.solutions.hands.Hands(max_num_hands=2, model_complexity=0, min_detection_confidence=seuil, min_tracking_confidence=0.5)
+    return (lambda image: d.process(image).multi_hand_landmarks or []), d.close
+
+
+def ecart_mains(a, b, ratio=4 / 3):
+    return sum(math.hypot((q[0] - r[0]) * ratio, q[1] - r[1]) for q, r in zip(a, b)) / len(a)
+
+
+def taille_main(p, ratio=4 / 3):
+    return max(0.03, math.hypot((p[0][0] - p[9][0]) * ratio, p[0][1] - p[9][1]))
+
+
+class Detecteur:
+    """Trouve les deux mains. S'il en manque une, un second detecteur la cherche en zoomant dans l'image, puis la suit."""
+
+    def __init__(self, precis=1):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.precis = precis
+        self.a, self.fermer_a = creer_detecteur(precis)
+        self.b, self.fermer_b = creer_detecteur(precis)
+        self.fil = ThreadPoolExecutor(1)
+        self.n, self.tour, self.zone, self.suivie, self.derniere, self.nb = 0, 0, None, False, None, 0
+
+    def _zoom(self, image, zone):
+        x, y, c = zone
+        h, l = image.shape[:2]
+        return [[((x + q.x * c) / l, (y + q.y * c) / h) for q in m.landmark] for m in self.b(image[y:y + c, x:x + c].copy())]
+
+    def _prochaine(self, h, l):
+        """Ou zoomer : d'abord la ou la main a disparu, puis gauche, droite, centre."""
+        c = round(h * 0.75)
+        if self.derniere:
+            (x, y), self.derniere = self.derniere, None
+        else:
+            x, y = ((0.28, 0.5), (0.72, 0.5), (0.5, 0.5))[self.tour % 3]
+            self.tour += 1
+        return min(l - c, max(0, round(x * l - c / 2))), min(h - c, max(0, round(y * h - c / 2))), c
+
+    def __call__(self, image):
+        h, l = image.shape[:2]
+        self.n += 1
+        travail = None
+        if self.nb < 2 and (self.suivie or self.n % 3 == 0):      # une recherche toutes les 3 images suffit
+            if not self.suivie:
+                self.zone = self._prochaine(h, l)
+            travail = self.fil.submit(self._zoom, image, self.zone)
+        mains = [[(q.x, q.y) for q in m.landmark] for m in self.a(image)]
+        self.nb = len(mains)
+        if travail:
+            zoom = travail.result()
+            neuves = [p for p in zoom if all(ecart_mains(p, q, l / h) > 0.45 * min(taille_main(p, l / h), taille_main(q, l / h)) for q in mains)]
+            if self.suivie and not zoom and self.vue:
+                self.derniere = self.vue
+            self.suivie = bool(neuves)
+            if neuves:
+                self.vue = neuves[0][9]
+                mains = (mains + neuves)[:2]
+        elif self.nb == 2:
+            self.suivie = False
+        return mains
+
+    vue = None
+
+    def close(self):
+        self.fil.shutdown(wait=True)
+        self.fermer_a()
+        self.fermer_b()
 
 
 class Claquement:
@@ -902,9 +997,7 @@ def lancer():
     date, prochain, detecteur = os.path.getmtime(fichier), time.time() + 3, None
     try:
         # Modele precis (1) ; si le PC ne suit pas, on passe au modele rapide (0).
-        creer = lambda precis: mp.solutions.hands.Hands(max_num_hands=2, model_complexity=precis, min_detection_confidence=0.5,
-                                                        min_tracking_confidence=0.5)
-        suivi, precis, detecteur, durees, passages = Suivi(), 1, creer(1), [], []
+        suivi, precis, detecteur, durees, passages = Suivi(), 1, Detecteur(1), [], []
         while True:
             ok, image = cam.read()
             if not ok:
@@ -929,17 +1022,17 @@ def lancer():
             image = cv2.flip(image, 1)   # comme un miroir
             h, l = image.shape[:2]
             debut = time.perf_counter()
-            r = detecteur.process(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
+            trouvees = detecteur(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
             fin = time.perf_counter()
             passages = [q for q in passages if q > fin - 1] + [fin]
-            if precis and r.multi_hand_landmarks:
+            if precis and trouvees:
                 durees = [*durees[-44:], fin - debut]
                 if len(durees) == 45 and sorted(durees)[22] > 0.030:
                     precis = 0
                     detecteur.close()
-                    detecteur = creer(0)
+                    detecteur = Detecteur(0)
             gestes.ratio = l / h
-            vues = suivi([[(q.x, q.y) for q in m.landmark] for m in r.multi_hand_landmarks or []], time.time(), l / h)
+            vues = suivi(trouvees, time.time(), l / h)
             etat = gestes.mains(vues, time.time())
             for p in suivi.vues():       # seulement les mains vraiment vues dans cette image
                 px = [(round(x * l * 16), round(y * h * 16)) for x, y in p]      # 1/16 de pixel
