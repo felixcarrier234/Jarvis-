@@ -74,8 +74,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2026.12.28.2"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
-NOUVEAUTES = "Le récap se donne seulement quand tu le demandes : « Jarvis, fais-moi un récap »."
+VERSION = "2026.12.28.3"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Nouvelle page sur le PC : le style du cell autour du grand cercle, avec un menu pour tous les écrans."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -6133,26 +6133,51 @@ async def watcher(app) -> None:
 PAGE = r"""<!doctype html>
 <html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#060b12">
 <title>Jarvis</title>
 <style>
-  :root { --bg:#03070f; --text:#d8f6ff; --muted:#6f9bb0; --cyan:#3fd8ff; --cyan-dim:#1b6f8a; --amber:#ffb547;
-          --white:#e9fdff; --panel:#071524cc; --line:#123446; --niveau:0; }
+  :root { --bg:#060b12; --text:#e6f3f9; --muted:#93acba; --cyan:#4fd6ff; --amber:#ffb547; --red:#ff7b7b; --vert:#4fe0a0;
+          --white:#ffffff; --panel:#0f1a26; --panel2:#162433; --line:#1d2f40; --niveau:0; --rail:92px; --cote:min(45vh, 31vw, 470px); --tiroir:500px; }
   * { box-sizing:border-box; }
-  html, body { height:100%; }
-  body { margin:0; background:radial-gradient(ellipse at 50% 30%, #082036 0%, var(--bg) 62%); color:var(--text);
-         font:15px/1.45 "Segoe UI", system-ui, sans-serif; display:flex; flex-direction:column; align-items:center; overflow-x:hidden; }
-  body::before { content:""; position:fixed; inset:0; pointer-events:none; opacity:.25;
-         background:repeating-linear-gradient(0deg, transparent 0 3px, #0d3a4f22 3px 4px); }
-  header { width:100%; max-width:900px; padding:16px 16px 0; display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
-  .logo { font-weight:600; letter-spacing:.42em; font-size:18px; color:var(--cyan); text-shadow:0 0 12px #3fd8ff88; }
-  .sous { color:var(--muted); font-size:11px; letter-spacing:.25em; text-transform:uppercase; margin-top:4px; }
-  .horloge { text-align:right; font-variant-numeric:tabular-nums; }
-  .horloge b { font-size:22px; font-weight:500; color:var(--white); letter-spacing:.05em; }
-  .horloge div { color:var(--muted); font-size:12px; text-transform:capitalize; }
-  #reacteur { margin:6px 0 0; width:min(340px, 82vw); aspect-ratio:1; border:none; background:none; padding:0; cursor:pointer;
-              position:relative; -webkit-tap-highlight-color:transparent; }
-  #reacteur:focus-visible { outline:2px solid var(--cyan); outline-offset:4px; border-radius:50%; }
-  #reacteur svg { width:100%; height:100%; overflow:visible; }
+  html, body { height:100%; margin:0; }
+  body { color:var(--text); font:15px/1.45 "Segoe UI Variable Text", "Segoe UI", -apple-system, system-ui, sans-serif; overflow:hidden;
+         background:radial-gradient(60% 62% at calc(50% + var(--rail) / 2) 42%, #0e3450 0%, #081a29 45%, transparent 78%) no-repeat var(--bg);
+         display:grid; grid-template-columns:var(--rail) 1fr; }
+  button, input, select { font:inherit; color:inherit; } button { cursor:pointer; } [hidden] { display:none !important; }
+  :focus-visible { outline:2px solid var(--cyan); outline-offset:2px; }
+  svg.ic { width:23px; height:23px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; display:block; flex:none; }
+
+  /* Menu à gauche : les mêmes écrans que sur le cell */
+  #rail { background:#0a131dcc; border-right:1px solid var(--line); display:flex; flex-direction:column; align-items:stretch; gap:2px; padding:12px 8px; overflow-y:auto; scrollbar-width:none; z-index:46; }
+  #rail button { background:none; border:0; border-radius:16px; color:var(--muted); font-size:12px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; min-height:56px; padding:6px 2px; flex:0 1 60px; }
+  #rail button:hover { background:var(--panel); color:var(--text); } #rail button[aria-current="page"] { color:var(--cyan); background:var(--panel2); }
+  #rail .pousse { flex:1; min-height:4px; }
+
+  /* Haut */
+  #scene { min-width:0; height:100vh; display:grid; grid-template-rows:auto 1fr; padding:20px 26px 0; }
+  header { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; margin-bottom:14px; }
+  h1 { font-size:30px; line-height:1.15; margin:0; font-weight:650; letter-spacing:-.02em; color:var(--white); }
+  #date { color:var(--muted); font-size:15px; margin-top:2px; } #date::first-letter { text-transform:uppercase; }
+  .droiteHaut { display:flex; align-items:center; gap:10px; } #heure { font-size:26px; font-weight:600; color:var(--white); font-variant-numeric:tabular-nums; letter-spacing:-.01em; margin-left:8px; }
+  .etatPc { display:flex; align-items:center; gap:8px; font-size:13.5px; color:var(--muted); background:var(--panel); border-radius:99px; padding:9px 14px; white-space:nowrap; }
+  .etatPc::before { content:""; width:8px; height:8px; border-radius:50%; background:var(--vert); } .etatPc.coupe::before { background:var(--red); }
+  .rondBouton { width:40px; height:40px; border-radius:50%; border:0; background:var(--panel); display:grid; place-items:center; } .rondBouton:hover { background:var(--panel2); }
+
+  /* Le tableau : cartes, cercle, cartes */
+  #plan { min-height:0; display:grid; grid-template-columns:minmax(230px, 330px) minmax(380px, 1fr) minmax(230px, 330px); gap:26px; }
+  .cote { min-height:0; overflow-y:auto; scrollbar-width:none; display:flex; flex-direction:column; gap:12px; padding:2px 2px 22px; }
+  #centre { min-width:0; min-height:0; display:flex; flex-direction:column; align-items:center; position:relative; }
+
+  /* Le cercle */
+  #reacteur { width:var(--cote); height:var(--cote); flex:none; border:0; background:none; padding:0; position:relative; border-radius:50%;
+              transition:transform .2s cubic-bezier(.3,1.8,.5,1); -webkit-tap-highlight-color:transparent; }
+  #reacteur:hover { transform:scale(1.012); } #reacteur:active { transform:scale(.97); }
+  #reacteur svg { position:absolute; inset:7%; width:86%; height:86%; overflow:visible; } #onde { position:absolute; inset:-7%; width:114%; height:114%; pointer-events:none; }
+  .lien { position:absolute; top:calc(var(--cote) / 2); height:1px; width:calc(50% - var(--cote) * .57 + 18px); pointer-events:none; overflow:hidden; background:linear-gradient(90deg, #4fd6ff66, #4fd6ff14); }
+  .lien.g { left:-18px; transform:scaleX(-1); } .lien.d { right:-18px; }
+  .lien::after { content:""; position:absolute; inset:0; width:70px; background:linear-gradient(90deg, transparent, #bff4ff, transparent); animation:file 5s linear infinite; }
+  @keyframes file { from { transform:translateX(-70px); } 60%, to { transform:translateX(600px); } }
+  body.pense .lien::after { animation-duration:1.4s; } body.parle .lien::after { animation-duration:2.2s; }
   .anneau { transform-origin:200px 200px; }
   .a1 { animation:tourne 40s linear infinite; } .a2 { animation:tourne 24s linear infinite reverse; }
   .a3 { animation:tourne 14s linear infinite; } .a4 { animation:tourne 60s linear infinite reverse; }
@@ -6169,37 +6194,85 @@ PAGE = r"""<!doctype html>
   body.parle #coeur { animation:voix .35s ease-in-out infinite alternate; }
   @keyframes voix { from { transform:scale(.96); } to { transform:scale(1.14); } }
   body.reveil #reacteur { animation:flash .5s ease-out; } @keyframes flash { 40% { filter:brightness(1.8); } }
-  #statut { margin:2px 0 4px; color:var(--cyan); letter-spacing:.3em; font-size:12px; text-transform:uppercase; min-height:1.4em; text-align:center; }
-  #aide { color:var(--muted); font-size:13px; margin:0 16px 10px; text-align:center; min-height:1.3em; }
-  .commandes { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-bottom:10px; }
-  .pilule { border:1px solid var(--line); background:var(--panel); color:var(--text); border-radius:999px; padding:6px 12px;
-            font-size:13px; cursor:pointer; }
-  .pilule[aria-pressed="true"] { border-color:var(--cyan); color:var(--cyan); box-shadow:0 0 10px #3fd8ff44 inset; }
-  .pilule.alerte { border-color:var(--amber); color:var(--amber); }
-  #fil { width:100%; max-width:760px; padding:0 16px; flex:1; display:flex; flex-direction:column; gap:8px; overflow-y:auto; min-height:120px; }
-  .bulle { max-width:88%; padding:9px 13px; border-radius:4px 14px 14px 14px; background:var(--panel); border:1px solid var(--line);
-           white-space:pre-wrap; animation:entre .25s ease-out; }
-  .bulle.moi { align-self:flex-end; border-radius:14px 4px 14px 14px; border-color:#1d4f66; background:#0b2236cc; }
-  .bulle.erreur { border-color:var(--amber); color:var(--amber); }
-  .bulle .qui { display:block; font-size:10px; letter-spacing:.2em; color:var(--muted); text-transform:uppercase; margin-bottom:2px; }
+
+  #statut { margin:calc(var(--cote) * .07) 0 0; color:var(--white); font-size:20px; font-weight:600; min-height:1.45em; text-align:center; } body.ecoute #statut, body.suivi #statut { color:var(--cyan); } body.pense #statut { color:var(--amber); }
+  #aide { color:var(--muted); font-size:14px; margin:1px 12px 10px; text-align:center; min-height:1.4em; }
+  .commandes { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-bottom:12px; }
+  .pilule { display:inline-flex; align-items:center; gap:7px; border:0; background:var(--panel); color:var(--text); border-radius:99px; padding:8px 14px; font-size:13.5px; min-height:38px; max-width:230px; }
+  .pilule:hover { background:var(--panel2); } .pilule svg.ic { width:18px; height:18px; color:var(--muted); } .pilule[aria-pressed="true"] svg.ic { color:var(--vert); } .pilule.alerte { background:#2a2011; color:var(--amber); }
+  select.pilule { appearance:none; text-overflow:ellipsis; } select.pilule option { background:var(--panel); }
+
+  /* Conversation */
+  #fil { width:100%; max-width:660px; flex:1 1 0; min-height:0; display:flex; flex-direction:column; gap:8px; overflow-y:auto; scrollbar-width:thin; scrollbar-color:var(--line) transparent; padding:4px 2px; }
+  #fil > :first-child { margin-top:auto; }
+  #centre #fil { -webkit-mask:linear-gradient(transparent, #000 22px); mask:linear-gradient(transparent, #000 22px); }
+  .bulle { max-width:86%; align-self:flex-start; padding:10px 14px; border-radius:18px 18px 18px 5px; background:var(--panel2); white-space:pre-wrap; overflow-wrap:anywhere; animation:entre .25s ease-out; }
+  .bulle.moi { align-self:flex-end; border-radius:18px 18px 5px 18px; background:#0b5c7d; color:#fff; } .bulle.erreur { background:#3a2614; color:#ffd59a; } .bulle .qui { display:none; }
   @keyframes entre { from { opacity:0; transform:translateY(6px); } }
-  form { width:100%; max-width:760px; padding:12px 16px 18px; display:flex; gap:8px; }
-  input { flex:1; min-width:0; padding:11px 13px; border-radius:10px; border:1px solid var(--line); background:#06111dcc; color:var(--text); font-size:15px; }
-  input:focus { outline:1px solid var(--cyan); }
-  form button { padding:0 16px; border-radius:10px; border:1px solid var(--cyan); background:#0b3346; color:var(--cyan); font-weight:600; cursor:pointer; }
-  @media (prefers-reduced-motion: reduce) { .anneau, #coeur { animation:none !important; } }
-  :root { --white:#e9fdff; }
-  #tableau { width:100%; max-width:760px; padding:0 16px 12px; }
-  @media (min-width:760px) { #tableau .grille { grid-template-columns:repeat(3, 1fr); } #tableau .carte.large { grid-column:auto; } }
-  #reacteur { transition:transform .2s cubic-bezier(.3,1.8,.5,1); } #reacteur:active { transform:scale(.96); }
+  #idees { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin:auto 0; } #fil:not(:empty) ~ #idees { display:none; } #centre #fil:empty { flex:0 0 0; padding:0; }
+  #idees button { background:var(--panel2); border:0; border-radius:99px; padding:10px 15px; font-size:14px; }
+  #formulaire { width:100%; max-width:660px; padding:10px 0 20px; display:flex; gap:8px; }
+  #formulaire input { flex:1; min-width:0; padding:12px 18px; border-radius:99px; border:1px solid var(--line); background:var(--panel); font-size:15.5px; } #formulaire input:focus { outline:0; border-color:var(--cyan); } #formulaire input::placeholder, .sSaisie input::placeholder { color:var(--muted); }
+  #formulaire button { width:48px; height:48px; border-radius:50%; border:0; background:var(--cyan); color:#04202c; display:grid; place-items:center; flex:none; }
+
+  /* Un écran est ouvert : tout se tasse à gauche, le cercle reste visible */
+  #scene { transition:padding .32s cubic-bezier(.2,.9,.3,1); } body.pousse { background-position:calc(var(--tiroir) / -2) 0; --cote:min(43vh, 27vw, 430px); } body.pousse #droite, body.pousse .lien.d { display:none; }
+  body.pousse #scene { padding-right:calc(var(--tiroir) + 26px); } body.pousse #plan { grid-template-columns:minmax(200px, 300px) minmax(340px, 1fr); }
+  @media (max-width:1300px) { body.pousse #gauche, body.pousse .lien.g { display:none; } body.pousse #plan { grid-template-columns:1fr; } }
+  @media (max-width:1020px) { body.pousse #scene { padding-right:16px; } }
+
+  /* Tiroir à droite : un écran du cell, sans quitter le cercle des yeux */
+  #tiroir { position:fixed; top:0; right:0; bottom:0; width:min(var(--tiroir), calc(100vw - var(--rail))); z-index:44; background:#08111bf5; border-left:1px solid var(--line); box-shadow:-30px 0 60px #0008; transform:translateX(105%); visibility:hidden; transition:transform .32s cubic-bezier(.2,.9,.3,1), visibility 0s .32s; }
+  #tiroir.ouvert { transform:none; visibility:visible; transition:transform .32s cubic-bezier(.2,.9,.3,1); } #tiroir iframe { width:100%; height:100%; border:0; display:block; }
+  #tFermer { position:absolute; top:14px; right:16px; z-index:2; background:var(--panel2); }
+
+  @media (max-width:1120px) { #plan { grid-template-columns:minmax(200px, 260px) minmax(340px, 1fr) minmax(200px, 260px); gap:16px; } #scene { padding:16px 16px 0; } }
+  @media (max-width:900px) { body { overflow:auto; --rail:76px; --cote:min(60vw, 340px); } #rail { position:sticky; top:0; height:100vh; } #scene { height:auto; min-height:100vh; } .lien { display:none; }
+    #plan { grid-template-columns:1fr 1fr; } #centre { grid-column:1 / -1; order:-1; } #centre #fil { max-height:40vh; } .cote { overflow:visible; } }
+  @media (max-height:760px) { .commandes { margin-bottom:6px; } body { --cote:min(38vh, 31vw); } #aide { margin-bottom:6px; } #rail button { font-size:11px; min-height:48px; } }
 /*DYN_CSS*/
+  /* Les cartes, comme sur le cell */
+  #grille { display:none; }
+  .carte { border:0; border-radius:18px; padding:14px 16px 15px; min-height:0; background-color:#0f1a26d9; flex:none; transition:background-color .2s, box-shadow .25s, transform .2s; }
+  .carte:hover { background-color:var(--panel2); box-shadow:0 0 0 1px #4fd6ff55, 0 0 26px #4fd6ff1f; } .carte .coin { display:none; } .carte.alerte { box-shadow:inset 0 0 0 1px #6a4a1c; }
+  .titre { font-size:14px; letter-spacing:0; text-transform:none; } .titre span:last-child { letter-spacing:0; }
+  .gros { font-size:32px; font-weight:600; letter-spacing:-.02em; } .gros small { font-size:14px; font-weight:400; letter-spacing:0; }
+  .ligne { font-size:15px; } .ligne.pale, .vide { font-size:13.5px; } #cNouvelles .ligne { white-space:normal; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; margin-top:8px; line-height:1.35; } #hTexte, #liTexte { white-space:normal; }
+  #cOr .rangee { display:flex; align-items:flex-end; justify-content:space-between; gap:12px; } #cOr canvas { width:42%; height:44px; } #cOr .gros { font-size:26px; white-space:nowrap; } .hausse { color:var(--vert) !important; } .baisse { color:var(--red) !important; }
+  .squelette { background:linear-gradient(90deg, #142536 25%, #20384d 50%, #142536 75%); background-size:200% 100%; }
+  #sujet { left:auto; width:min(var(--tiroir), calc(100vw - var(--rail))); background:#08111bf7; border-left:1px solid var(--line); box-shadow:-30px 0 60px #0008; padding:0 22px 20px; z-index:43; }
+  .sTete { top:0; margin:0 -22px; padding:14px 22px; background:#08111b; box-shadow:none; border-bottom:1px solid var(--line); }
+  .sTitre { font-size:20px; font-weight:600; letter-spacing:0; text-transform:none; color:var(--white); text-shadow:none; } .sStatut { font-size:13px; letter-spacing:0; text-transform:none; }
+  .sBloc { border:0; border-radius:18px; padding:14px 16px; } .sBloc h3 { font-size:14px; letter-spacing:0; text-transform:none; } .sBloc h3 span { letter-spacing:0; } .sGros { font-weight:600; }
+  .sRetour, .sSaisie button, .vBoutons a, .vBoutons button { border:0; background:var(--panel2); padding:9px 15px; font-size:14px; } .sSaisie svg.ic { width:20px; height:20px; } .sSaisie input { border:0; background:var(--panel2); border-radius:99px; padding:10px 16px; } .sSaisie input:focus { outline:1px solid var(--cyan); }
+  .sLigne, .sLien { font-size:15px; border-color:var(--line); } .separateur { font-size:13px; letter-spacing:0; text-transform:none; } .photo { border:0; border-radius:14px; } .photo i { letter-spacing:0; text-transform:none; font-size:11px; }
+  @media (prefers-reduced-motion: reduce) { .anneau, #coeur, .lien::after { animation:none !important; } #tiroir { transition:none; } }
 </style></head>
 <body class="repos">
+<nav id="rail" aria-label="Menu">
+  <button data-aller="" aria-current="page"><i data-i="accueil"></i>Accueil</button>
+  <button data-aller="trading"><i data-i="courbe"></i>Trading</button>
+  <button data-aller="depenses"><i data-i="argent"></i>Dépenses</button>
+  <button data-aller="habitudes"><i data-i="coche"></i>Habitudes</button>
+  <button data-aller="focus"><i data-i="cible"></i>Focus</button>
+  <button data-aller="lecon"><i data-i="livre"></i>Leçon</button>
+  <button data-aller="traduire"><i data-i="langue"></i>Traduire</button>
+  <button data-aller="papier"><i data-i="papier"></i>Papier</button>
+  <button data-aller="photos"><i data-i="photo"></i>Photos</button>
+  <span class="pousse"></span>
+  <button data-aller="reglages"><i data-i="regler"></i>Réglages</button>
+</nav>
+<div id="scene">
 <header>
-  <div><div class="logo">J.A.R.V.I.S.</div><div class="sous" id="sous">Systèmes en ligne</div></div>
-  <div class="horloge"><b id="heure">--:--</b><div id="date"></div></div>
+  <div><h1 id="salut">Bonjour</h1><div id="date"></div></div>
+  <div class="droiteHaut"><div class="etatPc" id="sous" role="status">En ligne</div>
+    <button class="rondBouton" data-aller="messages" aria-label="Messages de Jarvis"><i data-i="cloche"></i></button><b id="heure">--:--</b></div>
 </header>
-<button id="reacteur" aria-label="Parler à Jarvis (ou le faire taire s'il parle)">
+<div id="plan">
+<div class="cote" id="gauche"></div>
+<div id="centre">
+<span class="lien g"></span><span class="lien d"></span>
+<button id="reacteur" aria-label="Parler à Jarvis (ou le faire taire s'il parle)"><canvas id="onde" aria-hidden="true"></canvas>
 <svg viewBox="0 0 400 400" aria-hidden="true">
   <defs>
     <radialGradient id="lueur"><stop offset="0" stop-color="#ffffff"/><stop offset=".35" stop-color="#9ff0ff"/>
@@ -6217,26 +6290,36 @@ PAGE = r"""<!doctype html>
   <circle id="coeur" cx="200" cy="200" r="78"/>
 </svg></button>
 <div id="statut">En veille</div>
-<p id="aide">Dites « Jarvis », cliquez sur le réacteur ou appuyez sur Espace.</p>
+<p id="aide">Dites « Jarvis », cliquez sur le cercle ou appuyez sur Espace.</p>
 <div class="commandes">
-  <button class="pilule dyn" id="mainsLibres" aria-pressed="true">👂 « Jarvis » activé</button>
-  <button class="pilule dyn" id="micro" hidden>🎤 Activer le micro</button>
-  <button class="pilule dyn" id="taire">🤫 Silence</button>
+  <button class="pilule dyn" id="mainsLibres" aria-pressed="true"><i data-i="micro"></i><span></span></button>
+  <button class="pilule dyn" id="micro" hidden><i data-i="micro"></i><span>Activer le micro</span></button>
+  <button class="pilule dyn" id="taire"><i data-i="muet"></i><span>Silence</span></button>
   <select class="pilule" id="choixMicro" aria-label="Micro à utiliser" hidden></select>
 </div>
-<div id="tableau"><!--CARTES--></div>
 <div id="fil" aria-live="polite"></div>
-<form id="formulaire"><input id="texte" placeholder="Écrire à Jarvis…" autocomplete="off"><button class="dyn">Envoyer</button></form>
+<div id="idees"><button class="dyn">Fais-moi un récap</button><button class="dyn">Quel est le prix de l'or ?</button><button class="dyn">Mets de la musique</button><button class="dyn">Qu'est-ce que j'ai demain ?</button></div>
+<form id="formulaire"><input id="texte" placeholder="Écrire à Jarvis" autocomplete="off"><button class="dyn" aria-label="Envoyer"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></form>
+</div>
+<div class="cote" id="droite"></div>
+</div>
+</div>
+<aside id="tiroir" aria-label="Écran ouvert"><button class="rondBouton" id="tFermer" aria-label="Fermer"><i data-i="croix"></i></button></aside>
+<!--CARTES-->
 <script>
+/*ICONES*/
+// Les cartes se placent de chaque côté du cercle.
+for (const [ou, ids] of [['gauche', ['cMeteo', 'cOr', 'cHockey', 'cNouvelles']], ['droite', ['cAgenda', 'cCourriels', 'cRappels', 'cListes']]])
+  ids.forEach(i => { const c = document.getElementById(i); if (c) document.getElementById(ou).appendChild(c); });
 /*CARTES_JS*/
 
 const $ = id => document.getElementById(id), corps = document.body, fil = $('fil');
-const libelles = { repos: 'En veille', ecoute: "J'écoute…", suivi: "Je vous écoute encore…", pense: 'Analyse en cours…', parle: 'Jarvis parle' };
+const libelles = { repos: 'En veille', ecoute: 'Je vous écoute', suivi: 'Je vous écoute encore', pense: 'Je réfléchis', parle: 'Jarvis répond' };
 let ws = null, flux = null, rec = null, etat = 'repos', dernierJarvis = null, mainsLibres = true, microChoisi = '';
 try { microChoisi = localStorage.getItem('jarvis-micro') || ''; } catch (e) {}
 try { mainsLibres = localStorage.getItem('jarvis-mains-libres') !== 'non'; } catch (e) {}
 
-function horloge() { const d = new Date();
+function horloge() { const d = new Date(), h = d.getHours(); $('salut').textContent = h < 5 || h >= 18 ? 'Bonsoir' : 'Bonjour';
   $('heure').textContent = d.toLocaleTimeString('fr-CA', { hour: '2-digit', minute: '2-digit' });
   $('date').textContent = d.toLocaleDateString('fr-CA', { weekday: 'long', day: 'numeric', month: 'long' }); }
 horloge(); setInterval(horloge, 10000);
@@ -6252,14 +6335,14 @@ function changeEtat(v) { const avant = etat; etat = v; corps.className = v; tape
   if (v !== avant && (v === 'ecoute' || v === 'parle')) balayer(); if (v === 'repos' && !sujetOuvert) finCarte();
   if (v !== 'ecoute' && v !== 'suivi') corps.style.setProperty('--niveau', 0); }
 function majMainsLibres() { $('mainsLibres').setAttribute('aria-pressed', mainsLibres);
-  $('mainsLibres').textContent = mainsLibres ? '👂 « Jarvis » activé' : '👂 « Jarvis » désactivé';
-  $('aide').textContent = mainsLibres ? 'Dites « Jarvis », cliquez sur le réacteur ou appuyez sur Espace.' : 'Cliquez sur le réacteur ou appuyez sur Espace pour parler.';
+  $('mainsLibres').querySelector('span').textContent = mainsLibres ? '« Jarvis » activé' : '« Jarvis » désactivé';
+  $('aide').textContent = mainsLibres ? 'Dites « Jarvis », cliquez sur le cercle ou appuyez sur Espace.' : 'Cliquez sur le cercle ou appuyez sur Espace pour parler.';
   envoyer({ t: 'mains_libres', v: mainsLibres }); }
 function envoyer(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
 
 async function listerMicros() {
   try { const l = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput' && d.deviceId !== 'communications'), z = $('choixMicro');
-    z.innerHTML = ''; for (const d of l) { const o = document.createElement('option'); o.value = d.deviceId === 'default' ? '' : d.deviceId; o.textContent = '🎙️ ' + (d.deviceId === 'default' ? 'Micro de Windows' : (d.label || 'Micro').replace(/ \([0-9a-f:]+\)$/i, '')); z.appendChild(o); }
+    z.innerHTML = ''; for (const d of l) { const o = document.createElement('option'); o.value = d.deviceId === 'default' ? '' : d.deviceId; o.textContent = (d.deviceId === 'default' ? 'Micro de Windows' : (d.label || 'Micro').replace(/ \([0-9a-f:]+\)$/i, '')); z.appendChild(o); }
     z.value = [...z.options].some(o => o.value === microChoisi) ? microChoisi : (z.options[0] || {}).value; z.hidden = l.length < 2; } catch (e) {}
 }
 async function demarrerMicro() {
@@ -6277,8 +6360,8 @@ async function demarrerMicro() {
 
 function connecter() {
   ws = new WebSocket(`ws://${location.host}/ws`);
-  ws.onopen = () => { $('sous').textContent = 'Systèmes en ligne'; envoyer({ t: 'mains_libres', v: mainsLibres }); demarrerMicro(); };
-  ws.onclose = () => { $('sous').textContent = 'Connexion perdue… reconnexion'; if (rec && rec.state !== 'inactive') rec.stop(); setTimeout(connecter, 2000); };
+  ws.onopen = () => { $('sous').textContent = 'En ligne'; $('sous').classList.remove('coupe'); envoyer({ t: 'mains_libres', v: mainsLibres }); demarrerMicro(); };
+  ws.onclose = () => { $('sous').textContent = 'Reconnexion…'; $('sous').classList.add('coupe'); if (rec && rec.state !== 'inactive') rec.stop(); setTimeout(connecter, 2000); };
   ws.onmessage = e => { const m = JSON.parse(e.data);
     if (m.t === 'etat') changeEtat(m.v);
     else if (m.t === 'niveau') { if (etat === 'ecoute' || etat === 'suivi' || etat === 'repos') corps.style.setProperty('--niveau', etat === 'repos' ? m.v * .3 : m.v); }
@@ -6287,7 +6370,7 @@ function connecter() {
     else if (m.t === 'erreur') bulle(m.texte, 'erreur');
     else if (m.t === 'photos') afficherPhotos(m.q);
     else if (m.t === 'micro') $('aide').textContent = 'Je t\'entends faiblement. Approche-toi du micro, ou choisis-en un autre ici.';
-    else if (m.t === 'jeu') $('sous').textContent = m.v ? '🎮 Mode jeu' + (m.nom ? ' — ' + m.nom : '') : 'Systèmes en ligne';
+    else if (m.t === 'jeu') $('sous').textContent = m.v ? 'Mode jeu' + (m.nom ? ' : ' + m.nom : '') : 'En ligne';
     else if (m.t === 'reveil') { corps.classList.add('reveil'); setTimeout(() => corps.classList.remove('reveil'), 500); } };
 }
 
@@ -6297,12 +6380,71 @@ $('micro').onclick = () => demarrerMicro();
 $('choixMicro').onchange = () => { microChoisi = $('choixMicro').value; try { localStorage.setItem('jarvis-micro', microChoisi); } catch (e) {}
   if (flux) flux.getTracks().forEach(t => t.stop()); flux = null; demarrerMicro(); };
 $('mainsLibres').onclick = () => { mainsLibres = !mainsLibres; try { localStorage.setItem('jarvis-mains-libres', mainsLibres ? 'oui' : 'non'); } catch (e) {} majMainsLibres(); };
-document.addEventListener('keydown', e => { if (e.code === 'Space' && document.activeElement.tagName !== 'INPUT') { e.preventDefault(); $('reacteur').click(); } });
+document.addEventListener('keydown', e => { if (e.code === 'Space' && !['INPUT', 'BUTTON', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) { e.preventDefault(); $('reacteur').click(); } });
 $('formulaire').onsubmit = e => { e.preventDefault(); const t = $('texte'); if (t.value.trim()) { envoyer({ t: 'texte', v: t.value.trim() }); t.value = ''; } };
 
+$('idees').onclick = e => { const b = e.target.closest('button'); if (b) envoyer({ t: 'texte', v: b.textContent }); };
+
+/* ---------- Menu et tiroir : les écrans du cell s'ouvrent à droite ---------- */
+let cadre = null, ecran = '';
+function pousser() { corps.classList.toggle('pousse', !!(ecran || sujetOuvert)); setTimeout(tailleOnde, 60); }
+function menu(v) { document.querySelectorAll('#rail [data-aller]').forEach(b => b.dataset.aller === v ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')); }
+function fermerTiroir() { ecran = ''; pousser(); $('tiroir').classList.remove('ouvert'); menu(''); if (cadre) try { cadre.contentWindow.quitterCadre(); } catch (e) {} }
+function allerA(v) {
+  if (sujetOuvert) fermerSujet(false);
+  if (!v || v === ecran) { fermerTiroir(); return; }
+  if (v === 'photos') { fermerTiroir(); ouvrirSujet({ id: '', titre: 'Photos' }); menu('photos'); return; }
+  ecran = v; menu(v); pousser(); $('tiroir').classList.add('ouvert');
+  if (!cadre) { cadre = document.createElement('iframe'); cadre.title = 'Écran de Jarvis'; cadre.allow = 'microphone; clipboard-write'; cadre.src = '/auto?ecran=' + v; $('tiroir').appendChild(cadre);
+    cadre.addEventListener('load', () => { try { cadre.contentWindow.document.addEventListener('keydown', e => { if (e.key === 'Escape') fermerTiroir(); }); if (ecran && ecran !== v) cadre.contentWindow.allerEcran(ecran); } catch (e) {} }); }
+  else try { cadre.contentWindow.allerEcran(v); } catch (e) { cadre.src = '/auto?ecran=' + v; }
+}
+document.querySelectorAll('[data-aller]').forEach(b => b.addEventListener('click', () => allerA(b.dataset.aller)));
+$('tFermer').onclick = fermerTiroir; $('cListes').onclick = () => allerA('listes');
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && ecran) fermerTiroir(); });
+const ouvrirSujetBase = ouvrirSujet; ouvrirSujet = o => { if (ecran) fermerTiroir(); ouvrirSujetBase(o); pousser(); };
+const fermerSujetBase = fermerSujet; fermerSujet = h => { fermerSujetBase(h); pousser(); if (!ecran) menu('');
+  fil.querySelectorAll('.separateur').forEach(x => { if (!x.nextElementSibling || !x.nextElementSibling.classList.contains('bulle')) x.remove(); }); };
+const dessin = d => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+$('sMicro').innerHTML = dessin(ICONES.micro); { const b = $('sPhotosForm').querySelector('button'); b.innerHTML = dessin('M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16 16l5 5'); b.setAttribute('aria-label', 'Chercher'); }
+
+/* ---------- Cartes en plus : or et listes ---------- */
+let or = null;
+function courbe(c, pts, monte) { const d = devicePixelRatio || 1, W = c.width = c.clientWidth * d, H = c.height = c.clientHeight * d, x = c.getContext('2d'); if (pts.length < 4 || !W) return;
+  const a = Math.min(...pts), b = Math.max(...pts) - a || 1; x.beginPath(); pts.forEach((v, i) => x[i ? 'lineTo' : 'moveTo'](4 + i / (pts.length - 1) * (W - 8), H - 4 - (v - a) / b * (H - 8)));
+  x.strokeStyle = monte ? '#4fe0a0' : '#ff7b7b'; x.lineWidth = 2 * d; x.lineJoin = 'round'; x.stroke(); }
+async function chargerOr() {
+  try { const d = await (await fetch('/or')).json(); if (d.erreur) throw new Error(d.erreur); or = d;
+    $('oPrix').textContent = d.prix.toLocaleString('fr-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' $'; $('oMaj').textContent = d.maj;
+    const e = $('oEcart'); e.className = 'ligne pale ' + (d.ecart > 0 ? 'hausse' : d.ecart < 0 ? 'baisse' : '');
+    e.textContent = d.ecart == null ? 'US l\'once' : `${d.ecart > 0 ? '▲ +' : d.ecart < 0 ? '▼ ' : ''}${d.ecart.toLocaleString('fr-CA')} $ (${d.pct.toLocaleString('fr-CA')} %)`;
+    courbe($('oCourbe'), d.points, d.ecart >= 0);
+  } catch (e) { if (!or) { $('oPrix').textContent = '–'; $('oEcart').textContent = 'Prix indisponible'; } }
+}
+const detailsBase = details;
+details = (id, d) => id !== 'cOr' ? detailsBase(id, d) : !or ? '<div class="vide">Prix indisponible.</div>' :
+  `<div class="sGros">${$('oPrix').textContent} <small class="pale">US l'once</small></div><div class="${$('oEcart').className}">${esc($('oEcart').textContent)}</div><div class="vide">Mis à jour à ${esc(or.maj)}. Prix indicatif : vérifiez sur votre plateforme avant de trader.</div>`;
+function cartesEnPlus(d) { const l = d.listes || {}, e = (l['épicerie'] || []).length, t = (l['tâches'] || []).length;
+  $('liTexte').textContent = e || t ? [e && `${e} à l'épicerie`, t && `${t} tâche${t > 1 ? 's' : ''}`].filter(Boolean).join(' · ') : 'Rien pour l\'instant'; }
+
+/* ---------- Autour du cercle : une couronne de barres qui suit la voix ---------- */
+const onde = $('onde'), o2 = onde.getContext('2d'), calme = matchMedia('(prefers-reduced-motion: reduce)').matches; let lisse = 0, derniere = 0;
+function tailleOnde() { const d = devicePixelRatio || 1; onde.width = onde.clientWidth * d; onde.height = onde.clientHeight * d; if (or) courbe($('oCourbe'), or.points, or.ecart >= 0); }
+addEventListener('resize', tailleOnde); tailleOnde();
+function couronne(ms) {
+  if (!calme) requestAnimationFrame(couronne);
+  if (document.hidden || ms - derniere < (etat === 'repos' ? 45 : 15)) return; derniere = ms;
+  const W = onde.width, R = W / 2, t = ms / 1000, n = 120, rgb = etat === 'pense' ? '255,181,71' : etat === 'parle' ? '214,247,255' : '79,214,255';
+  const v = etat === 'parle' ? .4 + .35 * Math.abs(Math.sin(t * 7.3) * Math.sin(t * 3.1)) : etat === 'pense' ? .22 : Math.min(1, parseFloat(corps.style.getPropertyValue('--niveau')) || 0); lisse += (v - lisse) * .25;
+  o2.setTransform(1, 0, 0, 1, 0, 0); o2.clearRect(0, 0, W, W); o2.translate(R, R); o2.lineCap = 'round'; o2.lineWidth = Math.max(1.5, W / 330);
+  for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2 + t * .04, b = .5 + .5 * Math.sin(i * .55 + t * (etat === 'pense' ? 6 : 2.2)) * Math.sin(i * .21 - t * 1.3), l = R * (.012 + .03 * b * .35 + lisse * .085 * b);
+    o2.strokeStyle = `rgba(${rgb},${(.22 + .5 * b * (.35 + lisse)).toFixed(3)})`; o2.beginPath(); o2.moveTo(Math.cos(a) * R * .885, Math.sin(a) * R * .885); o2.lineTo(Math.cos(a) * (R * .885 + l), Math.sin(a) * (R * .885 + l)); o2.stroke(); }
+}
+requestAnimationFrame(couronne);
+
 brancherCartes(q => envoyer({ t: 'texte', v: q }));
-function chargerInfos() { infosJarvis().catch(() => {}); }
-chargerInfos(); setInterval(chargerInfos, 5 * 60 * 1000);
+function chargerInfos() { infosJarvis().then(cartesEnPlus).catch(() => {}); }
+chargerInfos(); chargerOr(); setInterval(chargerInfos, 5 * 60 * 1000); setInterval(() => { if (!document.hidden) chargerOr(); }, 60 * 1000);
 majMainsLibres(); connecter();
 </script></body></html>
 """
@@ -6310,6 +6452,7 @@ majMainsLibres(); connecter();
 
 # Page « Jarvis dans l'auto » : sur le téléphone (Safari), par Tailscale.
 # Le son de la réponse sort du téléphone (donc dans l'auto par CarPlay ou Bluetooth).
+# Sur le PC, elle s'ouvre aussi dans le tiroir de droite (« ?ecran=… ») : un seul code pour les deux.
 PAGE_AUTO = r"""<!doctype html>
 <html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -6361,6 +6504,7 @@ PAGE_AUTO = r"""<!doctype html>
   #cOr .rangee { display:flex; align-items:flex-end; justify-content:space-between; gap:14px; } #cOr canvas { width:42%; height:44px; }
   .hausse { color:var(--vert) !important; } .baisse { color:var(--red) !important; }
 
+  .cadre nav, .cadre #nomOn, .cadre .avisNotif { display:none !important; } .cadre { --nav:0px; } .cadre body { background:transparent; } .cadre .vue { padding-top:20px; } .cadre .entete { padding-right:52px; }
   /* Page d'un sujet, photos */
   #sujet { background:var(--bg); z-index:30; padding-bottom:calc(var(--nav) + env(safe-area-inset-bottom) + 90px); }
   .sTete { background:var(--bg); box-shadow:none; border-bottom:1px solid var(--line); }
@@ -6713,7 +6857,8 @@ const regles = { bruit: 'normal', pause: '750' };
 const garde = (cle, v) => { try { if (v === undefined) return localStorage.getItem(cle); localStorage.setItem(cle, v); } catch (e) {} return null; };
 for (const k in regles) regles[k] = garde('jarvis-' + k) || regles[k];
 try { conversation = localStorage.getItem('jarvis-auto-conv') !== 'non'; } catch (e) {}
-nomActif = garde('jarvis-nom') === 'oui';
+const ECRAN = new URLSearchParams(location.search).get('ecran');   // ouvert dans le tiroir du PC
+nomActif = !ECRAN && garde('jarvis-nom') === 'oui';
 const lecteur = new Audio(); lecteur.playsInline = true;
 const SILENCE = 'data:audio/mpeg;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjYwLjE2LjEwMAAAAAAAAAAAAAAA//NwwAAAAAAAAAAAAEluZm8AAAAPAAAABgAAAykAWlpaWlpaWlpaWlpaWlpaWnt7e3t7e3t7e3t7e3t7e3t7nJycnJycnJycnJycnJycnL29vb29vb29vb29vb29vb293t7e3t7e3t7e3t7e3t7e3t7/////////////////////AAAAAExhdmM2MC4zMQAAAAAAAAAAAAAAACQCowAAAAAAAAMpso+sIAAAAAAAAAAAAAAAAAD/80DEAAAAA0gAAAAATEFNRTMuMTAwVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQsRbAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQMSkAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NCxKMAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NAxKQAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/80LEowAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU=';
 const entetes = extra => Object.assign({ 'X-Jarvis': '1', 'X-Jarvis-Cle': CLE }, extra || {});
@@ -6840,6 +6985,9 @@ function majOnglets() { const actif = sujetOuvert === 'photos' ? 'photos' : !['d
   document.querySelectorAll('nav .onglet').forEach(b => b.dataset.vue === actif ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')); }
 document.querySelectorAll('[data-vue]').forEach(b => b.addEventListener('click', () => montrer(b.dataset.vue)));
 const fermerSujetBase = fermerSujet; fermerSujet = h => { fermerSujetBase(h); majOnglets(); majClasses(); };
+function allerEcran(v) { const b = document.querySelector(`nav [data-vue="${v}"]`); if (b) b.click(); else if (vues[v]) montrer(v); }
+function quitterCadre() { arreter(); finTest(); }
+if (ECRAN) { document.documentElement.classList.add('cadre'); setTimeout(() => allerEcran(ECRAN)); }
 
 /* ---------- Infos : on montre tout de suite les dernières connues, puis les fraîches ---------- */
 let listes = { 'épicerie': [], 'tâches': [] }, listeVue = 'épicerie';
@@ -7829,7 +7977,7 @@ def _avec_partage(page: str) -> str:
 
 PAGE = _avec_partage(PAGE)
 PAGE_AUTO = _avec_partage(PAGE_AUTO)
-PAGE_AUTO = PAGE_AUTO.replace('  <div class="carte dyn" id="cAgenda"', '''  <div class="carte dyn large" id="cOr" data-titre="Or (XAUUSD)" data-q="Quel est le prix de l'or ?">
+_CARTES_PLUS = '''  <div class="carte dyn large" id="cOr" data-titre="Or (XAUUSD)" data-q="Quel est le prix de l'or ?">
     <div class="titre"><span>Or (XAUUSD)</span><span id="oMaj"></span></div>
     <div class="rangee"><div><div class="gros chiffres" id="oPrix">–</div><div class="ligne pale" id="oEcart"></div></div><canvas id="oCourbe"></canvas></div>
   </div>
@@ -7837,7 +7985,10 @@ PAGE_AUTO = PAGE_AUTO.replace('  <div class="carte dyn" id="cAgenda"', '''  <div
     <div class="titre"><span>Mes listes</span><span></span></div>
     <div class="ligne" id="liTexte" style="white-space:normal;margin-top:8px"></div>
   </div>
-  <div class="carte dyn" id="cAgenda"''', 1)
+  <div class="carte dyn" id="cAgenda"'''
+PAGE, PAGE_AUTO = (x.replace('  <div class="carte dyn" id="cAgenda"', _CARTES_PLUS, 1) for x in (PAGE, PAGE_AUTO))
+_i = PAGE_AUTO.index("const ICONES = {")
+PAGE = PAGE.replace("/*ICONES*/", PAGE_AUTO[_i:PAGE_AUTO.index("/svg>`; });", _i) + len("/svg>`; });")])
 
 
 
