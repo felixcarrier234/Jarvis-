@@ -74,8 +74,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2026.12.27.10"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
-NOUVEAUTES = "Gestes : le clavier ne passe plus pour un clap, ton visage n'est plus pris pour une main, et Jarvis peut se rouvrir en te reconnaissant."
+VERSION = "2026.12.28.1"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Jarvis t'entend mieux : oreille plus précise, début des phrases plus coupé, et il te demande quand il n'est pas sûr."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -3310,6 +3310,8 @@ def system_prompt(extra: str = "", heure: bool = True) -> str:
         "ajouter, déplacer ou annuler des rendez-vous (« ajoute dentiste mardi à 14 h à mon agenda »), "
         "ouvrir des applis et régler le son de l'ordinateur, et calculer des temps de trajet."
     )
+    base += (" Ses questions sont souvent dictées : un mot peut avoir été mal entendu. Si une phrase est bizarre, "
+             "devine ce qu'il voulait dire ; si tu hésites vraiment, demande-lui en une courte phrase.")
     faits = memoire_texte()
     if faits:
         base += ("\n\nCe que tu sais sur l'utilisateur (notes qu'il t'a dictées : « je », « ma », « mon » = "
@@ -3386,11 +3388,11 @@ async def ajuster_ia() -> None:
         return
     await charger_ia()
     part = await part_carte_graphique()
-    nom = _model_cache.get("name")
-    if part is not None and part > 0.3 and _load(VITESSE, {}).get("modele") != nom:
+    nom, oreille = _model_cache.get("name"), _whisper_info.get("modele") or WHISPER_MODEL
+    if part is not None and part > 0.3 and (_load(VITESSE, {}).get("modele"), _load(VITESSE, {}).get("oreille", WHISPER_MODEL)) != (nom, oreille):
         choisi = 8192
         for ctx in (8192, 6144, 4096):
-            _save(VITESSE, {"modele": nom, "ctx": ctx})
+            _save(VITESSE, {"modele": nom, "oreille": oreille, "ctx": ctx})
             await charger_ia()
             part = await part_carte_graphique()
             if part is None or _jeu["actif"]:
@@ -3400,7 +3402,7 @@ async def ajuster_ia() -> None:
                 choisi = ctx
                 break
         if contexte_ia() != choisi:
-            _save(VITESSE, {"modele": nom, "ctx": choisi})
+            _save(VITESSE, {"modele": nom, "oreille": oreille, "ctx": choisi})
             await charger_ia()
             part = await part_carte_graphique()
         print(f"⚙️ IA {nom} : contexte {choisi}, {round((part or 0) * 100)} % sur la carte graphique.", flush=True)
@@ -3987,7 +3989,7 @@ async def regarder_ecran(q: str) -> str:
 # ---------------------------------------------------------------------------
 
 _whisper = None
-_whisper_info = {"appareil": "pas encore chargé"}
+_whisper_info = {"appareil": "pas encore chargé", "modele": ""}
 
 
 def _precharger_cuda() -> bool:
@@ -4011,30 +4013,136 @@ def _precharger_cuda() -> bool:
     return ok
 
 
+OREILLE_FINE = "large-v3-turbo"        # beaucoup plus précise que « small » ; environ 1,6 Go à télécharger une fois
+OREILLE_MOTS = HOME / "oreille.json"   # tes mots à connaître et tes corrections
+_fine: dict = {"etat": ""}
+_taches_oreille: set = set()
+
+
+def dossier_oreille_fine(telecharger: bool = False) -> str | None:
+    """Où est la grande oreille sur ce PC (None si elle n'est pas téléchargée)."""
+    from faster_whisper import download_model
+
+    try:
+        return download_model(OREILLE_FINE, local_files_only=not telecharger)
+    except Exception as exc:  # noqa: BLE001
+        if telecharger:
+            raise
+        _fine.setdefault("absente", str(exc)[:80])
+        return None
+
+
+def veut_oreille_fine() -> bool:
+    s = load_settings()
+    return ("JARVIS_WHISPER" not in os.environ and s.get("oreille", "auto") != "rapide"
+            and bool(s.get("whisper_gpu")) and not s.get("oreille_trop_grosse"))
+
+
 def whisper():
     global _whisper
     if _whisper is None:
         from faster_whisper import WhisperModel
 
         if load_settings().get("whisper_gpu") and not _jeu["actif"] and _precharger_cuda():
-            try:
-                print(f"Chargement de la reconnaissance vocale ({WHISPER_MODEL}) sur la carte graphique…", flush=True)
-                _whisper = WhisperModel(WHISPER_MODEL, device="cuda", compute_type="int8_float16")
-                _whisper_info["appareil"] = "carte graphique (rapide)"
-                return _whisper
-            except Exception as exc:  # noqa: BLE001
-                print(f"Carte graphique indisponible pour la voix ({exc}), j'utilise le processeur.", flush=True)
+            choix = [WHISPER_MODEL]
+            if veut_oreille_fine() and (fine := dossier_oreille_fine()):
+                choix.insert(0, fine)
+            for modele in choix:
+                nom = OREILLE_FINE if modele != WHISPER_MODEL else WHISPER_MODEL
+                try:
+                    print(f"Chargement de la reconnaissance vocale ({nom}) sur la carte graphique…", flush=True)
+                    _whisper = WhisperModel(modele, device="cuda", compute_type="int8_float16")
+                    _whisper_info.update(appareil="carte graphique (rapide)", modele=nom)
+                    return _whisper
+                except Exception as exc:  # noqa: BLE001
+                    print(f"Carte graphique indisponible pour la voix ({nom} : {exc}).", flush=True)
         print(f"Chargement de la reconnaissance vocale ({WHISPER_MODEL})…", flush=True)
         _whisper = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
-        _whisper_info["appareil"] = "processeur"
+        _whisper_info.update(appareil="processeur", modele=WHISPER_MODEL)
     return _whisper
 
 
+def installer_oreille_fine() -> bool:
+    """Télécharge la grande oreille en arrière-plan (Jarvis continue avec la petite). Vrai si elle est prête."""
+    if not veut_oreille_fine() or _fine["etat"] == "telechargement":
+        return False
+    if dossier_oreille_fine():
+        return True
+    _fine["etat"] = "telechargement"
+    try:
+        print("👂 Téléchargement de l'oreille précise (environ 1,6 Go, une seule fois)…", flush=True)
+        dossier_oreille_fine(True)
+        _fine["etat"] = ""
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _fine["etat"] = "echec"
+        print(f"Oreille précise : téléchargement impossible ({exc}). Je réessaierai au prochain démarrage.", flush=True)
+        return False
+
+
+async def ameliorer_oreille() -> None:
+    """Passe à l'oreille précise si la carte graphique peut la garder EN PLUS de l'IA ; sinon on revient à la petite."""
+    global _whisper
+    if not await asyncio.to_thread(installer_oreille_fine):
+        return
+    if _jeu["actif"] or ia_en_pause():
+        return
+    if _whisper_info.get("modele") != OREILLE_FINE:
+        _whisper = None
+        await asyncio.to_thread(whisper)
+    if _whisper_info.get("modele") != OREILLE_FINE:
+        return
+    avant = _mesure.get("gpu")
+    await ajuster_ia()
+    part = _mesure.get("gpu")
+    if part is not None and part < 0.97 and (avant is None or part < avant - 0.02) and load_settings().get("oreille") != "precise":
+        print(f"👂 L'oreille précise fait déborder l'IA ({round(part * 100)} %) : je garde la petite.", flush=True)
+        s = load_settings()
+        s["oreille_trop_grosse"] = True
+        save_settings(s)
+        _whisper = None
+        VITESSE.unlink(missing_ok=True)
+        await asyncio.to_thread(whisper)
+        await ajuster_ia()
+    else:
+        print("👂 Oreille précise prête.", flush=True)
+
+
+async def brancher_carte_graphique() -> None:
+    """« Précise » choisi alors que l'écoute se fait sur le processeur : installe ce qu'il faut, puis change d'oreille."""
+    global _whisper
+    if _fine["etat"] == "telechargement":
+        return
+    _fine["etat"] = "telechargement"
+    try:
+        await asyncio.to_thread(accelerer)
+    finally:
+        _fine["etat"] = ""
+    if load_settings().get("whisper_gpu"):
+        _whisper = None
+        await ameliorer_oreille()
+    else:
+        _fine["etat"] = "echec"
+
+
+def mots_oreille() -> dict:
+    d = _load(OREILLE_MOTS, {})
+    return {"mots": list(d.get("mots", [])), "phrases": dict(d.get("phrases", {}))}
+
+
 def _vocabulaire() -> str:
-    """Mots que la reconnaissance vocale doit savoir écrire (noms propres, termes de Jarvis)."""
+    """Mots que la reconnaissance vocale doit savoir écrire (noms propres, termes de Jarvis, tes mots)."""
     noms = [n for n in listes() if n not in ("épicerie", "tâches")][:10]
-    return ", ".join(["Jarvis", "Canadien de Montréal", "XAUUSD", "prix de l'or", "épicerie", "agenda", "courriels",
-                      "rappelle-moi", "Spotify", load_settings().get("city_label") or "Québec", *noms]) + "."
+    # Les noms propres de ce qu'il t'a demandé de retenir : « ma blonde s'appelle Pénélope ».
+    propres = re.findall(r"(?<=[a-zà-ÿ,] )[A-ZÀ-Þ][a-zà-ÿ]+(?:-[A-ZÀ-Þ][a-zà-ÿ]+)*", memoire_texte() or "")
+    tous = ["Jarvis", "Canadien de Montréal", "XAUUSD", "prix de l'or", "épicerie", "agenda", "courriels", "rappelle-moi",
+            "Spotify", "YouTube", load_settings().get("city_label") or "Québec", *mots_oreille()["mots"][-30:], *noms, *propres[:12]]
+    return ", ".join(dict.fromkeys(tous)) + "."
+
+
+# Des exemples d'ordres : la reconnaissance vocale écrit alors « Mets », pas « Mais », et « Annule », pas « À nuit ».
+ORDRES = ("Jarvis, mets la musique. Monte le volume. Annule mon rendez-vous. Ajoute du beurre à ma liste. Rappelle-moi de sortir "
+          "les poubelles. Ouvre Spotify. Réponds à Julie. J'ai fermé mon trade.")
 
 
 # ---------------------------------------------------------------------------
@@ -4181,16 +4289,100 @@ def nettoyer_son(path: str) -> str:
 def transcrire_telephone(path: str, langue: str = "fr") -> str:
     if langue != "fr":
         return transcribe(nettoyer_son(path), langue=langue)
-    texte = transcribe(nettoyer_son(path), vocabulaire=_vocabulaire())
-    # Sur un son presque vide, le modèle peut recopier les mots suggérés : on l'ignore.
-    return "" if texte and len(texte) > 12 and texte.strip(" .") in _vocabulaire() else texte
+    return entendre(path)
+
+
+def _une_ecoute(path: str, vocabulaire: str | None, langue: str, beam: int, vad: bool = True) -> tuple[str, float]:
+    """(texte, assurance). Assurance : 0 = certain ; plus c'est bas, moins il est sûr."""
+    segments, _ = whisper().transcribe(path, language=langue, initial_prompt=vocabulaire, beam_size=beam,
+                                       vad_filter=vad, condition_on_previous_text=False)
+    segments = list(segments)
+    texte = " ".join(seg.text.strip() for seg in segments).strip()
+    if not texte:
+        return "", -9.0
+    poids = [max(1, len(seg.text)) for seg in segments]
+    sur = sum(n * seg.avg_logprob for n, seg in zip(poids, segments)) / sum(poids)
+    vide = sum(n * seg.no_speech_prob for n, seg in zip(poids, segments)) / sum(poids)
+    # Sur un son presque vide, le modèle peut recopier les mots suggérés, ou une phrase de sous-titres : on l'ignore.
+    if (vocabulaire and texte.count(",") >= 2 and texte.strip(" .") in vocabulaire) or FANTOMES.search(texte) or (vide > 0.6 and sur < -0.4):
+        return "", -9.0
+    return texte, sur
+
+
+SOSIES = [(re.compile(a, re.I), b) for a, b in (   # mots qui se prononcent pareil : au début d'un ordre, c'est l'ordre
+    (r"^(?:mais|met|mes|mai)(?= (?:de la musique|la musique|le son|le volume|un minuteur|une minuterie|du |dans mon|en pause))", "Mets"),
+    (r"^mais à minuteur", "Mets un minuteur"), (r"^[àa] nuit?(?= (?:mon|ma|mes|le|la|l')\b)", "Annule"), (r"^soit(?= plus\b)", "Sois"),
+    (r"^(ouvr|ferm|mont|baiss|arrêt|verrouill|ajout|annul|coup)ez\b", r"\1e"), (r"\bl.ortouche\b", "l'or touche"), (r"\bmon trad\b", "mon trade"))]
+FANTOMES = re.compile(r"sous-titr|amara\.org|merci d.avoir regard|abonnez-vous|^\W*(?:\.\W*)+$", re.I)
+SUR, DOUTEUX = -0.4, -0.7   # au-dessus : sûr ; entre les deux : on réécoute ; en bas : on demande
+_entendu: dict = {"sur": 0.0, "derniers": deque(maxlen=15)}
+
+
+def entendre(path: str) -> str:
+    """Une phrase dite à Jarvis. S'il n'est pas sûr, il la réécoute avec le son nettoyé et garde la meilleure version."""
+    vocabulaire = f"{_vocabulaire()} {ORDRES}"
+    texte, sur = _une_ecoute(path, vocabulaire, "fr", 5)
+    if sur < SUR:
+        essais = ((nettoyer_son(path), vocabulaire, True), (path, None, True))
+        for son, voc, vad in essais if _whisper_info["appareil"] != "processeur" else essais[:1]:   # sur le processeur, c'est long
+            t, a = _une_ecoute(son, voc, "fr", 5, vad)
+            if a > sur + 0.05:
+                texte, sur = t, a
+            if sur >= SUR:
+                break
+    for motif, bon in SOSIES:
+        texte = motif.sub(bon, texte)
+    texte = mots_oreille()["phrases"].get(_cle_phrase(texte), texte)
+    _entendu["sur"] = sur
+    if texte:
+        _entendu["derniers"].append({"texte": texte, "sur": round(sur, 2), "t": round(time.time())})
+        print(f"👂 « {texte[:120]} » (assurance {sur:.2f})", flush=True)
+    return texte
+
+
+def _cle_phrase(texte: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", _sans_accents(texte.lower())).strip()
+
+
+def corriger_phrase(entendu: str, correct: str) -> None:
+    """« Tu as entendu X, j'avais dit Y » : la même erreur sera corrigée toute seule, et les mots nouveaux sont retenus."""
+    entendu, correct = entendu.strip()[:300], correct.strip()[:300]
+    if not entendu or not correct:
+        return
+    d = mots_oreille()
+    if _cle_phrase(entendu) and _cle_phrase(entendu) != _cle_phrase(correct):
+        d["phrases"].pop(_cle_phrase(entendu), None)
+        d["phrases"][_cle_phrase(entendu)] = correct
+        d["phrases"] = dict(list(d["phrases"].items())[-200:])
+    deja = set(_cle_phrase(entendu).split())
+    for mot in re.findall(r"[^\W\d_][\w'’-]*", correct)[1:]:
+        if mot[0].isupper() and _cle_phrase(mot) not in deja and mot not in d["mots"]:
+            d["mots"].append(mot)
+    d["mots"] = d["mots"][-60:]
+    _save(OREILLE_MOTS, d)
 
 
 def transcribe(path: str, rapide: bool = False, vocabulaire: str | None = None, langue: str = "fr") -> str:
-    segments, _ = whisper().transcribe(path, language=langue, initial_prompt=vocabulaire,
-                                       beam_size=1 if rapide or _whisper_info["appareil"] == "processeur" else 5,
-                                       vad_filter=True, condition_on_previous_text=False)
-    return " ".join(seg.text.strip() for seg in segments).strip()
+    return _une_ecoute(path, vocabulaire, langue, 1 if rapide else 5)[0]
+
+
+# Quand il n'est vraiment pas sûr, il demande au lieu de deviner.
+_a_confirmer: dict = {}
+
+
+def confirmer_phrase(question: str) -> tuple[str, str | None]:
+    """(question à traiter, ce que Jarvis demande). Une phrase douteuse est répétée : « Tu as dit … ? » Jamais deux fois de suite."""
+    attente = dict(_a_confirmer) if time.time() < _a_confirmer.get("expire", 0) else {}
+    _a_confirmer.clear()
+    if attente and OUI.match(question):
+        return attente["texte"], None
+    if attente and NON.match(question) and len(question.split()) <= 3:
+        _entendu["sur"] = 0.0
+        return "", "D'accord. Redis-moi ça."
+    if question and not attente and _entendu["sur"] < DOUTEUX and not MOTS_STOP.match(question) and not OUI.match(question) and not NON.match(question):
+        _a_confirmer.update(texte=question, expire=time.time() + 40)
+        return "", f"J'ai mal entendu. Tu as dit : {question.rstrip(' .?!')} ?"
+    return question, None
 
 
 PARLER = [(re.compile(a, re.I), b) for a, b in (  # ce qui se lit mal à voix haute → ce qui se dit
@@ -5997,6 +6189,7 @@ PAGE = r"""<!doctype html>
   <button class="pilule dyn" id="mainsLibres" aria-pressed="true">👂 « Jarvis » activé</button>
   <button class="pilule dyn" id="micro" hidden>🎤 Activer le micro</button>
   <button class="pilule dyn" id="taire">🤫 Silence</button>
+  <select class="pilule" id="choixMicro" aria-label="Micro à utiliser" hidden></select>
 </div>
 <div id="tableau"><!--CARTES--></div>
 <div id="fil" aria-live="polite"></div>
@@ -6006,7 +6199,8 @@ PAGE = r"""<!doctype html>
 
 const $ = id => document.getElementById(id), corps = document.body, fil = $('fil');
 const libelles = { repos: 'En veille', ecoute: "J'écoute…", suivi: "Je vous écoute encore…", pense: 'Analyse en cours…', parle: 'Jarvis parle' };
-let ws = null, flux = null, rec = null, etat = 'repos', dernierJarvis = null, mainsLibres = true;
+let ws = null, flux = null, rec = null, etat = 'repos', dernierJarvis = null, mainsLibres = true, microChoisi = '';
+try { microChoisi = localStorage.getItem('jarvis-micro') || ''; } catch (e) {}
 try { mainsLibres = localStorage.getItem('jarvis-mains-libres') !== 'non'; } catch (e) {}
 
 function horloge() { const d = new Date();
@@ -6030,14 +6224,19 @@ function majMainsLibres() { $('mainsLibres').setAttribute('aria-pressed', mainsL
   envoyer({ t: 'mains_libres', v: mainsLibres }); }
 function envoyer(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
 
+async function listerMicros() {
+  try { const l = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput' && d.deviceId !== 'communications'), z = $('choixMicro');
+    z.innerHTML = ''; for (const d of l) { const o = document.createElement('option'); o.value = d.deviceId === 'default' ? '' : d.deviceId; o.textContent = '🎙️ ' + (d.deviceId === 'default' ? 'Micro de Windows' : (d.label || 'Micro').replace(/ \([0-9a-f:]+\)$/i, '')); z.appendChild(o); }
+    z.value = [...z.options].some(o => o.value === microChoisi) ? microChoisi : (z.options[0] || {}).value; z.hidden = l.length < 2; } catch (e) {}
+}
 async function demarrerMicro() {
   try {
-    if (!flux) flux = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    if (!flux) flux = await navigator.mediaDevices.getUserMedia({ audio: Object.assign({ echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }, microChoisi ? { deviceId: { ideal: microChoisi } } : {}) });
     $('micro').hidden = true;
   } catch (e) { $('micro').hidden = false; $('micro').classList.add('alerte'); $('aide').textContent = "Le micro n'est pas autorisé : cliquez sur « Activer le micro » puis sur Autoriser."; return; }
   if (rec && rec.state !== 'inactive') rec.stop();
   const types = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
-  rec = new MediaRecorder(flux, { mimeType: types.find(t => MediaRecorder.isTypeSupported(t)) });
+  rec = new MediaRecorder(flux, { mimeType: types.find(t => MediaRecorder.isTypeSupported(t)), audioBitsPerSecond: 128000 }); listerMicros();
   envoyer({ t: 'flux' });
   rec.ondataavailable = e => { if (e.data.size && ws && ws.readyState === 1) ws.send(e.data); };
   rec.start(100);
@@ -6054,6 +6253,7 @@ function connecter() {
     else if (m.t === 'jarvis') bulle(m.texte, 'jarvis', m.suite);
     else if (m.t === 'erreur') bulle(m.texte, 'erreur');
     else if (m.t === 'photos') afficherPhotos(m.q);
+    else if (m.t === 'micro') $('aide').textContent = 'Je t\'entends faiblement. Approche-toi du micro, ou choisis-en un autre ici.';
     else if (m.t === 'jeu') $('sous').textContent = m.v ? '🎮 Mode jeu' + (m.nom ? ' — ' + m.nom : '') : 'Systèmes en ligne';
     else if (m.t === 'reveil') { corps.classList.add('reveil'); setTimeout(() => corps.classList.remove('reveil'), 500); } };
 }
@@ -6061,6 +6261,8 @@ function connecter() {
 $('reacteur').onclick = () => envoyer({ t: etat === 'parle' || etat === 'pense' ? 'stop' : 'ecoute' });
 $('taire').onclick = () => envoyer({ t: 'stop' });
 $('micro').onclick = () => demarrerMicro();
+$('choixMicro').onchange = () => { microChoisi = $('choixMicro').value; try { localStorage.setItem('jarvis-micro', microChoisi); } catch (e) {}
+  if (flux) flux.getTracks().forEach(t => t.stop()); flux = null; demarrerMicro(); };
 $('mainsLibres').onclick = () => { mainsLibres = !mainsLibres; try { localStorage.setItem('jarvis-mains-libres', mainsLibres ? 'oui' : 'non'); } catch (e) {} majMainsLibres(); };
 document.addEventListener('keydown', e => { if (e.code === 'Space' && document.activeElement.tagName !== 'INPUT') { e.preventDefault(); $('reacteur').click(); } });
 $('formulaire').onsubmit = e => { e.preventDefault(); const t = $('texte'); if (t.value.trim()) { envoyer({ t: 'texte', v: t.value.trim() }); t.value = ''; } };
@@ -6395,6 +6597,13 @@ PAGE_AUTO = r"""<!doctype html>
   <h2 style="margin-top:0">Voix de Jarvis</h2>
   <div class="bloc" id="lesVoix"><div class="vide" style="padding:14px 0">Chargement…</div></div>
   <div class="segments" id="debit"><button data-d="-12">Lente</button><button data-d="0">Normale</button><button data-d="12">Rapide</button></div>
+  <h2>Son oreille</h2>
+  <div class="segments" id="orChoix"><button data-o="auto">Auto</button><button data-o="precise">Précise</button><button data-o="rapide">Légère</button></div>
+  <div class="sous" id="orTexte" style="font-size:14px"></div>
+  <div class="bloc texte"><form id="orForm" class="champs" style="grid-template-columns:1fr auto;align-items:end"><label>Un mot ou un nom qu'il doit connaître<input id="orMot" autocomplete="off" maxlength="40" placeholder="Pénélope"></label><button class="petit" style="min-height:44px">Ajouter</button></form></div>
+  <div class="bloc" id="orMots" hidden></div>
+  <h2>Ce qu'il a entendu</h2>
+  <div class="bloc" id="orListe"></div>
   <h2>Personnalité</h2>
   <div class="segments" id="peTon"></div>
   <div class="sous" style="margin:12px 0 6px">Humour</div>
@@ -6695,15 +6904,15 @@ function ecouter(suivi = false, sansBip = false) {
   if (!suivi) { if (!sansBip) bip(); fetch('/reveil', { method: 'POST', headers: entetes(), credentials: 'same-origin' }).catch(() => {}); }
   // Bruit de fond = les moments les plus calmes des 3 dernières secondes : ni le bip ni la voix ne le faussent.
   const [mini, facteur] = { calme: [0.007, 2.2], normal: [0.012, 2.4], bruyant: [0.02, 2] }[regles.bruit] || [0.012, 2.4], pause = Number(regles.pause) || 750;
-  let recents = [], parle = 0, dernierSon = 0; const debut = Date.now();
+  let recents = [], parle = 0, dernierSon = 0, premierSon = 0; const debut = Date.now();
   minuterie = setInterval(() => {
     const v = niveau(), t = Date.now() - debut; niveauMicro = v;
     if (t < 220) return;   // le bip
     recents.push(v); if (recents.length > 50) recents.shift();
     const fond = [...recents].sort((a, b) => a - b)[Math.floor(recents.length * 0.1)], seuil = Math.max(mini, Math.min(fond * facteur, 0.09));
-    if (v > seuil) { parle++; dernierSon = Date.now(); }
+    if (v > seuil) { parle++; dernierSon = Date.now(); premierSon = premierSon || dernierSon; }
     const aParle = parle >= 3;
-    if ((aParle && Date.now() - dernierSon > pause) || t > 20000 || (!aParle && t > (suivi ? 6000 : 8000))) finirEcoute(aParle);
+    if ((aParle && Date.now() - dernierSon > pause + (dernierSon - premierSon > 1500 ? 300 : 0)) || t > 20000 || (!aParle && t > (suivi ? 6000 : 8000))) finirEcoute(aParle);
   }, 60);
 }
 function finirEcoute(envoyer) { clearInterval(minuterie); niveauMicro = 0; if (enreg && enreg.state === 'recording') { enreg._parle = envoyer; enreg.stop(); } }
@@ -6932,10 +7141,19 @@ $('fBouton').onclick = async () => { try { recevoirFocus(await poster('/concentr
 
 /* ---------- Mon écran, personnalité ---------- */
 $('bEcran').onclick = () => { if (etat === 'pense') return; montrer('discussion'); demander('Regarde mon écran et explique-moi ce que tu vois'); };
+async function chargerOreille(b) { try { const d = b ? await poster('/oreille', b) : await lire('/oreille'); if (d.erreur) { toast(d.erreur); return; } if (d.dit) toast(d.dit);
+  $('orChoix').querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x.dataset.o === d.choix)); $('orTexte').textContent = d.texte;
+  const ligne = (z, titre, detail, mot, faire) => { const r = document.createElement('div'); r.className = 'rang'; const t = document.createElement('span'); t.textContent = titre; if (detail) { const p = document.createElement('small'); p.textContent = detail; t.appendChild(p); } const k = document.createElement('button'); k.className = 'petit'; k.textContent = mot; k.onclick = faire; r.append(t, k); z.appendChild(r); };
+  const m = $('orMots'); m.innerHTML = ''; m.hidden = !d.mots.length; d.mots.forEach(x => ligne(m, x, '', 'Enlever', () => chargerOreille({ action:'enlever', mot:x })));
+  const l = $('orListe'); l.innerHTML = ''; if (!d.derniers.length) l.textContent = 'Rien encore. Parlez-lui, puis revenez ici pour corriger.'; l.classList.toggle('texte', !d.derniers.length);
+  d.derniers.forEach(x => ligne(l, '« ' + x.texte + ' »', x.sur > -0.4 ? 'Bien entendu' : x.sur > -0.7 ? 'Pas tout à fait sûr' : 'Mal entendu', 'Corriger', () => { const v = prompt("Qu'est-ce que vous aviez dit ?", x.texte); if (v && v.trim() && v.trim() !== x.texte) chargerOreille({ action:'corriger', entendu:x.texte, correct:v.trim() }); }));
+  } catch (e) { if (b) toast('Le PC ne répond pas'); } }
+$('orChoix').onclick = e => { const b = e.target.closest('[data-o]'); if (b) chargerOreille({ action:'choix', choix:b.dataset.o }); };
+$('orForm').onsubmit = e => { e.preventDefault(); const v = $('orMot').value.trim(); if (!v) return; $('orMot').value = ''; document.activeElement.blur(); chargerOreille({ action:'ajouter', mot:v }); };
 async function chargerPerso(b) { try { const d = b ? await poster('/personnalite', b) : await lire('/personnalite'); if (d.erreur) { toast(d.erreur); return; }
   $('peTon').innerHTML = Object.entries(d.tons).map(([k, n]) => `<button data-k="${k}" aria-pressed="${k === d.ton}">${esc(n)}</button>`).join(''); $('peHumour').innerHTML = d.humours.map((n, i) => `<button data-n="${i}" aria-pressed="${i === d.humour}">${esc(n)}</button>`).join(''); if (document.activeElement !== $('peAppel')) $('peAppel').value = d.appel; } catch (e) { if (b) toast('Le PC ne répond pas'); } }
 $('peTon').onclick = e => { const b = e.target.closest('[data-k]'); if (b) chargerPerso({ ton:b.dataset.k }); }; $('peHumour').onclick = e => { const b = e.target.closest('[data-n]'); if (b) chargerPerso({ humour:Number(b.dataset.n) }); };
-$('peForm').onsubmit = e => { e.preventDefault(); document.activeElement.blur(); chargerPerso({ appel:$('peAppel').value }); toast('C\'est noté'); }; ouvertures.reglages = () => chargerPerso();
+$('peForm').onsubmit = e => { e.preventDefault(); document.activeElement.blur(); chargerPerso({ appel:$('peAppel').value }); toast('C\'est noté'); }; ouvertures.reglages = () => { chargerPerso(); chargerOreille(); };
 
 /* ---------- Lire un papier ---------- */
 $('pPrendre').onclick = () => $('pFichier').click();
@@ -7762,6 +7980,7 @@ class SessionMicro:
         now = self.maintenant()
         if self.mode in ("veille", "suivi"):
             self.fond = rms if rms < self.fond else self.fond * 0.995 + rms * 0.005
+        self.recent = [*self.recent[-17:], x.tobytes()]
         if self.mains_libres:
             if self.wake is None:
                 self.wake = await asyncio.to_thread(charger_mot_reveil)
@@ -7769,7 +7988,6 @@ class SessionMicro:
                 # On analyse toujours le son (le détecteur garde ainsi un historique à jour),
                 # mais on ne réagit qu'en veille, en suivi, ou pour couper Jarvis quand il parle.
                 hey, mot = max(self.wake.predict(x).values()), entendre_jarvis(self.wake)
-                self.recent = [*self.recent[-17:], x.tobytes()]
                 self.forces = [*self.forces[-17:], rms]
                 peut = now > self.wake_pause and time.time() > _nom["jusqua"]
                 libre = self.mode in ("veille", "suivi")
@@ -7814,11 +8032,11 @@ class SessionMicro:
             self.mode = "veille"
             await self.montrer("repos")
         if self.mode in ("capture", "suivi"):
-            seuil = max(600.0, self.fond * 3)
+            seuil = max(400.0, self.fond * 3)      # une voix basse compte aussi
             if self.mode == "suivi":
-                if rms > seuil * 1.3:
+                if rms > max(600.0, seuil) * 1.2:
                     self.mode = "capture"
-                    self.audio = bytearray()
+                    self.audio = bytearray(b"".join(self.recent[-8:-1]))   # la demi-seconde d'avant : le début du premier mot
                     self.parle, self.t_debut = False, now
                     reveiller()
                     await self.montrer("ecoute")
@@ -7829,7 +8047,9 @@ class SessionMicro:
                 if not self.parle:
                     self.parle, self.t_parole = True, now
                 self.t_dernier_son = now
-            fin_phrase = self.parle and now - self.t_dernier_son > SILENCE_FIN and now - self.t_parole > 0.4
+            # Une phrase déjà longue a droit à une plus longue hésitation avant d'être considérée comme finie.
+            pause = SILENCE_FIN + (0.35 if self.t_dernier_son - self.t_parole > 1.5 else 0)
+            fin_phrase = self.parle and now - self.t_dernier_son > pause and now - self.t_parole > 0.4
             trop_long = now - self.t_debut > 25
             rien = not self.parle and now - self.t_debut > 7
             if rien:
@@ -7930,8 +8150,10 @@ class SessionMicro:
             if time.time() < _oreille.get("pc_jusqua", 0):   # « apprends ma voix » : cette phrase sert de modèle
                 await self.apprendre(x)
                 return
-            question, refus = await asyncio.gather(asyncio.to_thread(transcribe, path, True),
+            question, refus = await asyncio.gather(asyncio.to_thread(entendre, path),
                                                    asyncio.to_thread(voix_refusee, x, "pc"))
+            if len(x) and float(np.percentile(np.abs(x), 99)) < 0.03:
+                await self.envoyer({"t": "micro"})
         ecoute = time.perf_counter() - t0
         doute, self.doute, annuler, self.annuler = self.doute, None, self.annuler, False
         if annuler or (doute and not nom_entendu(question or "", doute)):
@@ -7966,6 +8188,11 @@ class SessionMicro:
             await diffuser({"t": "jarvis", "texte": "Je n'ai pas compris, pouvez-vous répéter ?"})
             await speak_on_pc("Je n'ai pas compris, pouvez-vous répéter ?", wait=True)
             await self.apres_reponse()
+            return
+        question, demande = confirmer_phrase(question)
+        if demande:
+            await self.repondre(demande)
+            await self.apres_reponse(10)
             return
         await self.traiter_texte(question, ecoute)
 
@@ -8994,7 +9221,7 @@ class EcouteTelephone(SessionMicro):
                     w.setsampwidth(2)
                     w.setframerate(16000)
                     w.writeframes(pcm)
-                texte, refus = await asyncio.gather(asyncio.to_thread(transcribe, path, True, _vocabulaire()),
+                texte, refus = await asyncio.gather(asyncio.to_thread(entendre, path),
                                                     asyncio.to_thread(voix_refusee, x, "cell"))
         except Exception as exc:  # noqa: BLE001
             print(f"Écoute du téléphone : {exc}", flush=True)
@@ -9038,7 +9265,7 @@ def build_web_app():
     from aiohttp import web
 
     allowed_hosts = {f"localhost:{WEB_PORT}", f"127.0.0.1:{WEB_PORT}", f"[::1]:{WEB_PORT}"}
-    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire", "/notifs", "/icone.png", "/sw.js", "/manifest.webmanifest", "/mavoix", "/ecoute", "/monnom", "/alertes", "/sauvegarde", "/depenses", "/habitudes", "/concentration", "/personnalite", "/argent-lien", "/plan"}
+    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire", "/notifs", "/icone.png", "/sw.js", "/manifest.webmanifest", "/mavoix", "/ecoute", "/monnom", "/alertes", "/sauvegarde", "/depenses", "/habitudes", "/concentration", "/personnalite", "/argent-lien", "/plan", "/oreille"}
 
     @web.middleware
     async def securite(request, handler):
@@ -9128,7 +9355,7 @@ def build_web_app():
                 print(f"Récap sur les haut-parleurs impossible : {exc}", flush=True)
         return web.json_response({"reponse": texte, "audio": await tts_base64(texte)})
 
-    async def reponse_flux(request, question: str, t_ecoute: float = 0.0):
+    async def reponse_flux(request, question: str, t_ecoute: float = 0.0, vocal: bool = False):
         """Réponse envoyée phrase par phrase (texte + voix) dès qu'elle est prête : le téléphone
         commence à parler pendant que l'IA écrit encore la suite."""
         resp = web.StreamResponse(headers={"Content-Type": "application/x-ndjson", "Cache-Control": "no-store",
@@ -9138,7 +9365,10 @@ def build_web_app():
         async def envoyer(d: dict) -> None:
             await resp.write((json.dumps(d, ensure_ascii=False) + "\n").encode())
 
-        await envoyer({"t": "question", "v": question})
+        await envoyer({"t": "question", "v": question, "vocal": vocal})
+        demande = None
+        if vocal and question:
+            question, demande = confirmer_phrase(question)
         if sujet := sujet_photos(question):
             await envoyer({"t": "photos", "q": sujet})
         if ecran := ecran_telephone(question):
@@ -9150,7 +9380,7 @@ def build_web_app():
             yield t
 
         if not question:
-            source = une_phrase("Je n'ai pas compris, tu peux répéter ?")
+            source = une_phrase(demande or "Je n'ai pas compris, tu peux répéter ?")
         else:
             try:
                 r = ecran[1] if ecran else await intention(question)
@@ -9208,7 +9438,7 @@ def build_web_app():
                     raise question
                 if refus is True:
                     return web.Response(text='{"t": "inconnu"}\n{"t": "fin"}\n', content_type="application/x-ndjson")
-        return await reponse_flux(request, question, time.perf_counter() - t1)
+        return await reponse_flux(request, question, time.perf_counter() - t1, vocal=True)
 
     async def ecrire_flux(request):
         body = await request.json()
@@ -9585,6 +9815,62 @@ def build_web_app():
                 r = {"dit": arreter_focus()}
         return web.json_response({**etat_focus(), **r})
 
+    async def oreille(request):
+        """Réglages de la reconnaissance vocale : précision, mots à connaître, corrections."""
+        global _whisper
+        dit = ""
+        if request.method == "POST":
+            b = await request.json()
+            action, d = b.get("action"), mots_oreille()
+            mot = re.sub(r"[^\w'’ .-]", "", str(b.get("mot", ""))).strip()[:40]
+            if action == "choix" and b.get("choix") in ("auto", "precise", "rapide"):
+                s = load_settings()
+                s["oreille"] = b["choix"]
+                s.pop("oreille_trop_grosse", None)
+                save_settings(s)
+                if b["choix"] == "precise" and not s.get("whisper_gpu"):
+                    dit = "J'installe l'oreille précise. Ça prend plusieurs minutes, tu peux continuer."
+                    _taches_oreille.add(t := asyncio.create_task(brancher_carte_graphique()))
+                    t.add_done_callback(_taches_oreille.discard)
+                if not veut_oreille_fine() and _whisper_info.get("modele") == OREILLE_FINE:
+                    _whisper = None
+                    _taches_oreille.add(t := asyncio.create_task(asyncio.to_thread(whisper)))
+                    t.add_done_callback(_taches_oreille.discard)
+                elif veut_oreille_fine():
+                    _taches_oreille.add(t := asyncio.create_task(ameliorer_oreille()))
+                    t.add_done_callback(_taches_oreille.discard)
+            elif action == "ajouter" and mot:
+                if mot not in d["mots"]:
+                    d["mots"] = [*d["mots"], mot][-60:]
+                    _save(OREILLE_MOTS, d)
+                dit = f"Je connais « {mot} »"
+            elif action == "enlever":
+                d["mots"] = [m for m in d["mots"] if m != b.get("mot")]
+                _save(OREILLE_MOTS, d)
+            elif action == "corriger":
+                entendu, correct = str(b.get("entendu", "")), str(b.get("correct", ""))
+                corriger_phrase(entendu, correct)
+                for x in _entendu["derniers"]:
+                    if x["texte"] == entendu:
+                        x.update(texte=correct[:300], sur=0.0)
+                dit = "Merci, je m'en souviendrai"
+            else:
+                return web.json_response({"erreur": "choix invalide"}, status=400)
+        fine = _whisper_info.get("modele") == OREILLE_FINE
+        if _fine["etat"] == "telechargement":
+            texte = "L'oreille précise se télécharge (1,6 Go). En attendant, j'utilise la petite."
+        elif fine:
+            texte = "Oreille précise, sur la carte graphique."
+        elif load_settings().get("oreille_trop_grosse"):
+            texte = "Petite oreille : la grosse ralentirait l'IA sur ta carte graphique. « Précise » la force quand même."
+        elif not load_settings().get("whisper_gpu"):
+            texte = ("L'oreille précise demande une carte graphique NVIDIA, et l'installation a échoué. J'utilise la petite."
+                     if _fine["etat"] == "echec" else "Petite oreille, sur le processeur. Touche « Précise » pour installer la grosse.")
+        else:
+            texte = "Petite oreille." + (" Le téléchargement de la grosse a échoué, je réessaierai." if _fine["etat"] == "echec" else "")
+        return web.json_response({"choix": load_settings().get("oreille", "auto"), "texte": texte, "dit": dit,
+                                  "mots": mots_oreille()["mots"][::-1], "derniers": list(_entendu["derniers"])[::-1]})
+
     async def personnalite(request):
         if request.method == "POST":
             b = await request.json()
@@ -9854,7 +10140,7 @@ def build_web_app():
                     web.get("/notifs", notifs), web.post("/notifs", notifs), web.get("/icone.png", fichier_appli), web.get("/sw.js", fichier_appli),
                     web.get("/manifest.webmanifest", fichier_appli), web.get("/mavoix", ma_voix), web.post("/mavoix", ma_voix), web.post("/papier", papier), web.post("/agenda", agenda_ajout), web.post("/traduire", traduction), web.get("/ws", ws_handler), web.get("/ecoute", ecoute_telephone), web.get("/monnom", mon_nom), web.post("/monnom", mon_nom),
                     web.get("/alertes", alertes), web.post("/alertes", alertes), web.get("/sauvegarde", sauvegarde), web.post("/sauvegarde", sauvegarde), web.post("/argent", argent), web.get("/plan", plan), web.post("/plan", plan), web.get("/argent-lien", argent_lien), web.post("/argent-lien", argent_lien),
-                    *[f(u, h) for u, h in (("/depenses", depenses), ("/habitudes", habitudes), ("/concentration", concentration), ("/personnalite", personnalite)) for f in (web.get, web.post)]])
+                    *[f(u, h) for u, h in (("/oreille", oreille), ("/depenses", depenses), ("/habitudes", habitudes), ("/concentration", concentration), ("/personnalite", personnalite)) for f in (web.get, web.post)]])
     return app
 
 
@@ -10108,6 +10394,7 @@ def main() -> None:
             await llm([{"role": "user", "content": "Réponds seulement : OK."}])
             await ajuster_ia()
             print("⚡ IA et reconnaissance vocale prêtes.", flush=True)
+            await ameliorer_oreille()
         except Exception as exc:  # noqa: BLE001
             print(f"Préchauffage : {exc}", flush=True)
 
