@@ -74,8 +74,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2026.12.28.1"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
-NOUVEAUTES = "Jarvis t'entend mieux : oreille plus précise, début des phrases plus coupé, et il te demande quand il n'est pas sûr."
+VERSION = "2026.12.28.2"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Le récap se donne seulement quand tu le demandes : « Jarvis, fais-moi un récap »."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -5176,19 +5176,20 @@ def routine_texte(r: dict, heure: str) -> str:
     return f"{quand} à {fmt_hour(datetime.now().replace(hour=h, minute=m))}" + (", puis de la musique" if r["musique"] else "")
 
 
-async def executer_routine(s: dict | None = None, delai: float = 0) -> None:
+async def executer_routine(s: dict | None = None, delai: float = 0, recap: bool = True) -> None:
     """Récap du matin dit sur les haut-parleurs du PC, puis Spotify."""
     await asyncio.sleep(delai)
     s = load_settings() if s is None else s
-    try:
-        texte = await recap_text(await collect_overview(s), matin=True)
-    except Exception as exc:  # noqa: BLE001
-        texte = f"Bonjour ! Je n'ai pas pu préparer tout le récap ({exc})."
-    await diffuser({"t": "jarvis", "texte": "☀️ " + texte})
-    try:
-        await speak_on_pc(texte, wait=True, s=s)
-    except Exception as exc:  # noqa: BLE001
-        print(f"Routine du matin (voix) : {exc}", flush=True)
+    if recap:   # seulement s'il l'a demandé
+        try:
+            texte = await recap_text(await collect_overview(s), matin=True)
+        except Exception as exc:  # noqa: BLE001
+            texte = f"Bonjour ! Je n'ai pas pu préparer tout le récap ({exc})."
+        await diffuser({"t": "jarvis", "texte": "☀️ " + texte})
+        try:
+            await speak_on_pc(texte, wait=True, s=s)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Routine du matin (voix) : {exc}", flush=True)
     if _routine(s)["musique"]:
         try:
             await controle_pc("mets de la musique")
@@ -5347,6 +5348,10 @@ async def gerer_routines_voix(q: str) -> str | None:
     if BONNE_NUIT.search(q):
         return await routine_bonne_nuit()
     if BON_MATIN.search(q):
+        if not load_settings().get("recap_auto"):
+            if _routine()["actif"]:
+                asyncio.create_task(executer_routine(load_settings(), delai=2, recap=False))
+            return "Bon matin" + _monsieur(load_settings()) + " !"
         asyncio.create_task(executer_routine(load_settings(), delai=2))
         return "Bon matin ! Je vous prépare le récap." if load_settings().get("majordome") else "Bon matin ! Je te prépare le récap."
     if JE_PARS.search(q):
@@ -5413,6 +5418,32 @@ async def reponse_directe(question: str) -> str | None:
     return texte or None
 
 
+# Le récap se donne seulement quand il le demande (« recap_auto » le remet le matin et le soir).
+Q_RECAP = re.compile(r"^(?:(?:ok|hey|dis|salut|bon)\W+)?(?:jarvis\W+)?(?:(?:est ce que )?(?:tu peux|peux tu|pourrais tu|je veux|je voudrais|j.aimerais)(?: avoir)?\s+)?"
+                     r"(?:(?:me |m.)?(?:fais?|faire|donner?|dis|dire|lis|lire|prepare)\W?(?:moi)?\s+)?(?:c.est quoi\s+)?(?:(?:le|mon|un|ton|petit)\s+)*(?:recap|recapitulatif|resume)"
+                     r"(?:\s+(?:de |du )?(?:la |ma |mon )?(?:journee|matin|soir|jour|aujourd.hui))?(?:\s+(?:svp|stp|s.il te plait))?(?:\s+jarvis)?\W*$")
+Q_RECAP_NON = re.compile(r"\b(?:arrete|cesse|desactive|enleve|coupe|plus|pas|veux plus)\b.*\b(?:recap|resumes?)\b")
+Q_RECAP_AUTO = re.compile(r"\b(?:remets?|reactive|active|recommence)\b.*\b(?:recap|resumes?)\b|\b(?:recap|resume)\b.*\b(?:automatique|tous les (?:jours|matins)|chaque (?:jour|matin))\b")
+
+
+async def gerer_recap(question: str) -> str | None:
+    q = _sans_accents(question.lower()).replace("’", "'").replace("-", " ").strip()
+    if Q_RECAP.match(q):
+        try:
+            return await recap_text(await collect_overview(load_settings()))
+        except Exception as exc:  # noqa: BLE001
+            return f"Je n'arrive pas à préparer le récap ({exc})."
+    if len(q.split()) > 14 or re.search(r"courriel|trade|trading|depense|article|texte|papier|document", q):
+        return None
+    if (non := Q_RECAP_NON.search(q)) or Q_RECAP_AUTO.search(q):
+        s = load_settings()
+        s["recap_auto"] = not non
+        save_settings(s)
+        return ("C'est noté : je te donne le récap seulement quand tu le demandes." if non
+                else "D'accord, je te redonne le récap le matin et le soir.")
+    return None
+
+
 Q_MAJ = re.compile(_QD + r"(?:mets[- ]toi à jour|mets[- ]toi a jour|fais (?:la|ta|une) mise à jour|installe la mise à jour)" + _QF, re.I)
 
 
@@ -5428,6 +5459,8 @@ async def intention(question: str) -> str | None:
         return await mode_jeu(False)
     if MOTS_JEU_ON.search(question):
         return await mode_jeu(True, manuel=True)
+    if (r := await gerer_recap(question)) is not None:
+        return r
     if _agenda_attente and (OUI.match(question) or NON.match(question)):
         if (r := await gerer_agenda(question)) is not None:
             return r
@@ -5935,7 +5968,7 @@ async def watcher(app) -> None:
 
         try:
             hm = s.get("morning", "")
-            if re.fullmatch(r"\d{1,2}:\d{2}", hm or "") and last_morning != now.date():
+            if s.get("recap_auto") and re.fullmatch(r"\d{1,2}:\d{2}", hm or "") and last_morning != now.date():
                 h, m = map(int, hm.split(":"))
                 target = now.replace(hour=h, minute=m, second=0, microsecond=0)
                 if target <= now < target + timedelta(minutes=30):
@@ -5962,7 +5995,7 @@ async def watcher(app) -> None:
             return False
 
         try:  # résumé du soir
-            if a_l_heure("soir", "21:00"):
+            if s.get("recap_auto") and a_l_heure("soir", "21:00"):
                 await annoncer(app.bot, await recap_text(await collect_overview(s), soir=True), "resume", "Résumé du soir")
         except Exception as exc:  # noqa: BLE001
             print(f"Résumé du soir : {exc}", flush=True)
@@ -6062,7 +6095,7 @@ async def watcher(app) -> None:
             rt = _routine(s)
             if rt["actif"] and now.weekday() in rt["jours"] and a_l_heure("routine_heure", ""):
                 print("☀️ Routine du matin", flush=True)
-                asyncio.create_task(executer_routine(s))
+                asyncio.create_task(executer_routine(s, recap=bool(s.get("recap_auto"))))
         except Exception as exc:  # noqa: BLE001
             print(f"Routine du matin : {exc}", flush=True)
 
@@ -6267,14 +6300,10 @@ $('mainsLibres').onclick = () => { mainsLibres = !mainsLibres; try { localStorag
 document.addEventListener('keydown', e => { if (e.code === 'Space' && document.activeElement.tagName !== 'INPUT') { e.preventDefault(); $('reacteur').click(); } });
 $('formulaire').onsubmit = e => { e.preventDefault(); const t = $('texte'); if (t.value.trim()) { envoyer({ t: 'texte', v: t.value.trim() }); t.value = ''; } };
 
-async function recap() {
-  try { const r = await fetch('/recap', { method: 'POST', headers: { 'X-Jarvis': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ pc: true }) });
-    const d = await r.json(); if (d.reponse) bulle('📋 ' + d.reponse, 'jarvis'); } catch (e) {}
-}
 brancherCartes(q => envoyer({ t: 'texte', v: q }));
 function chargerInfos() { infosJarvis().catch(() => {}); }
 chargerInfos(); setInterval(chargerInfos, 5 * 60 * 1000);
-majMainsLibres(); connecter(); recap();
+majMainsLibres(); connecter();
 </script></body></html>
 """
 
