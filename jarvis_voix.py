@@ -74,8 +74,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2026.12.28.3"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
-NOUVEAUTES = "Nouvelle page sur le PC : le style du cell autour du grand cercle, avec un menu pour tous les écrans."
+VERSION = "2026.12.28.4"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Page du PC en orbite : clique sur une planète (ou dis « ouvre mon trading ») et la caméra plonge dedans pour en parler."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -2720,6 +2720,49 @@ Q_CHAR = re.compile(r"\bou (?:est|j.ai (?:stationne|parke|laisse|mis)|est[- ]ce 
 Q_TRADUCTEUR = re.compile(r"\b(?:ouvre|lance|mets|active)\b.*\btraducteur\b|\bmode traducteur\b")
 
 
+ONGLETS_PC = {   # nom dit → onglet de la page du PC
+    "trading": "trading", "trades?": "trading", "journal de trading": "trading", "agenda": "agenda", "calendrier": "agenda", "courriels?": "courriels", "e?mails?": "courriels",
+    "meteo": "meteo", "rappels?": "rappels", "listes?": "listes", "(?:liste d')?epicerie": "listes", "taches": "listes", "depenses?": "depenses", "argent": "depenses", "budget": "depenses",
+    "habitudes?": "habitudes", "nouvelles": "nouvelles", "actualites?": "nouvelles", "lecons?": "lecon", "cours(?: de trading)?": "lecon", "canadiens?": "hockey", "hockey": "hockey",
+    "photos": "photos", "focus": "focus", "concentration": "focus", "traducteur": "traduire", "traduction": "traduire", "papiers?": "papier", "reglages?": "reglages", "parametres": "reglages", "messages": "messages"}
+Q_ONGLET = re.compile(r"^(?:ok |hey )?(?:jarvis\W+)?(?:(?:peux tu|tu peux)\s+)?(?:m')?(?:ouvre|ouvrir|affiche|zoome?(?: sur| dans)?|va (?:sur|dans|a|voir)|amene moi (?:a|dans|sur)|montre(?: moi)?)\s+"
+                      r"(?:(?:l'onglet|la page|l'ecran)\s+)?(?:de\s+|des\s+|du\s+)?(?:mon |ma |mes |le |la |les |l')?(?P<quoi>" + "|".join(f"(?:{k})" for k in ONGLETS_PC) + r")(?: svp| stp)?\W*$")
+Q_RECULE = re.compile(r"^(?:ok )?(?:jarvis\W+)?(?:recule|reviens(?: en arriere| a l'accueil)?|retourne? (?:a l'accueil|en arriere)|retour(?: a l'accueil)?|ferme (?:la page|l'onglet|ca)|accueil)\W*$")
+
+
+def onglet_demande(q: str) -> str | None:
+    """« Ouvre mon trading » → "trading" ; « recule » → "" ; None si ce n'est pas ça."""
+    a = re.sub(r"\s+", " ", _sans_accents(q.lower()).replace("’", "'").replace("-", " ")).strip()
+    if Q_RECULE.match(a):
+        return ""
+    if m := Q_ONGLET.match(a):
+        return next(v for k, v in ONGLETS_PC.items() if re.fullmatch(k, m.group("quoi")))
+    return None
+
+
+def contexte_onglet(page: str) -> str:
+    """Ce que Jarvis sait de l'onglet ouvert sur le PC, pour qu'on puisse en parler naturellement."""
+    if not page:
+        return ""
+    nom = {"hockey": "Canadiens", "lecon": "Leçon", "meteo": "Météo"}.get(page, page.capitalize())
+    donnees = ""
+    try:
+        if page == "trading":
+            donnees = " ".join(filter(None, (gerer_trades("Mes résultats de la semaine"), stats_dites(stats_trades()))))
+        elif page == "depenses":
+            donnees = gerer_depenses("Combien j'ai dépensé ce mois-ci ?") or ""
+        elif page == "habitudes":
+            donnees = gerer_habitudes("Mes habitudes") or ""
+        elif page == "listes":
+            donnees = " ; ".join(f"{k} : {', '.join(v) or 'vide'}" for k, v in listes().items())
+        elif page == "lecon":
+            d = lecon_du_jour("trading")
+            donnees = f"{d['titre']}. {d['texte']}"
+    except Exception as exc:  # noqa: BLE001
+        print(f"Contexte de l'onglet {page} : {exc}", flush=True)
+    return f"[Je regarde l'onglet « {nom} » de ton interface." + (f" Il contient : {donnees[:1500]}]" if donnees else "]")
+
+
 def ecran_telephone(q: str) -> tuple[str, str] | None:
     """(écran à ouvrir sur le téléphone, ce que Jarvis dit)."""
     a = _sans_accents(q).replace("’", "'")
@@ -3724,9 +3767,11 @@ async def phrases(flux):
         yield clean(tampon)
 
 
-async def ask_jarvis_stream(chat_id: int, question: str):
-    """Comme ask_jarvis, mais donne la réponse phrase par phrase."""
+async def ask_jarvis_stream(chat_id: int, question: str, contexte: str = ""):
+    """Comme ask_jarvis, mais donne la réponse phrase par phrase. contexte : ce qu'il regarde à l'écran en ce moment."""
     messages = await _messages_pour(chat_id, question)
+    if contexte:
+        messages[-1]["content"] = f"{contexte}\n\n{messages[-1]['content']}"
     toutes = []
     async for ph in phrases(llm_stream(messages)):
         toutes.append(ph)
@@ -6133,51 +6178,43 @@ async def watcher(app) -> None:
 PAGE = r"""<!doctype html>
 <html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#060b12">
+<meta name="theme-color" content="#04090f">
 <title>Jarvis</title>
 <style>
-  :root { --bg:#060b12; --text:#e6f3f9; --muted:#93acba; --cyan:#4fd6ff; --amber:#ffb547; --red:#ff7b7b; --vert:#4fe0a0;
-          --white:#ffffff; --panel:#0f1a26; --panel2:#162433; --line:#1d2f40; --niveau:0; --rail:92px; --cote:min(45vh, 31vw, 470px); --tiroir:500px; }
+  :root { --bg:#04090f; --text:#e6f3f9; --muted:#93acba; --cyan:#4fd6ff; --amber:#ffb547; --red:#ff7b7b; --vert:#4fe0a0;
+          --white:#ffffff; --panel:#0f1a26; --panel2:#162433; --line:#1d2f40; --niveau:0; --gauche:400px; }
   * { box-sizing:border-box; }
   html, body { height:100%; margin:0; }
   body { color:var(--text); font:15px/1.45 "Segoe UI Variable Text", "Segoe UI", -apple-system, system-ui, sans-serif; overflow:hidden;
-         background:radial-gradient(60% 62% at calc(50% + var(--rail) / 2) 42%, #0e3450 0%, #081a29 45%, transparent 78%) no-repeat var(--bg);
-         display:grid; grid-template-columns:var(--rail) 1fr; }
+         background:radial-gradient(70% 70% at 50% 42%, #0e3450, #07151f 50%, var(--bg) 85%); }
   button, input, select { font:inherit; color:inherit; } button { cursor:pointer; } [hidden] { display:none !important; }
-  :focus-visible { outline:2px solid var(--cyan); outline-offset:2px; }
+  :focus-visible { outline:2px solid var(--cyan); outline-offset:3px; }
   svg.ic { width:23px; height:23px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; display:block; flex:none; }
+  #ciel { position:fixed; inset:0; width:100%; height:100%; }
 
-  /* Menu à gauche : les mêmes écrans que sur le cell */
-  #rail { background:#0a131dcc; border-right:1px solid var(--line); display:flex; flex-direction:column; align-items:stretch; gap:2px; padding:12px 8px; overflow-y:auto; scrollbar-width:none; z-index:46; }
-  #rail button { background:none; border:0; border-radius:16px; color:var(--muted); font-size:12px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; min-height:56px; padding:6px 2px; flex:0 1 60px; }
-  #rail button:hover { background:var(--panel); color:var(--text); } #rail button[aria-current="page"] { color:var(--cyan); background:var(--panel2); }
-  #rail .pousse { flex:1; min-height:4px; }
-
-  /* Haut */
-  #scene { min-width:0; height:100vh; display:grid; grid-template-rows:auto 1fr; padding:20px 26px 0; }
-  header { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; margin-bottom:14px; }
+  header { position:fixed; top:20px; left:28px; right:28px; z-index:3; display:flex; justify-content:space-between; align-items:flex-start; gap:16px; pointer-events:none; transition:opacity .3s; } header > * > * { pointer-events:auto; }
   h1 { font-size:30px; line-height:1.15; margin:0; font-weight:650; letter-spacing:-.02em; color:var(--white); }
   #date { color:var(--muted); font-size:15px; margin-top:2px; } #date::first-letter { text-transform:uppercase; }
   .droiteHaut { display:flex; align-items:center; gap:10px; } #heure { font-size:26px; font-weight:600; color:var(--white); font-variant-numeric:tabular-nums; letter-spacing:-.01em; margin-left:8px; }
   .etatPc { display:flex; align-items:center; gap:8px; font-size:13.5px; color:var(--muted); background:var(--panel); border-radius:99px; padding:9px 14px; white-space:nowrap; }
   .etatPc::before { content:""; width:8px; height:8px; border-radius:50%; background:var(--vert); } .etatPc.coupe::before { background:var(--red); }
-  .rondBouton { width:40px; height:40px; border-radius:50%; border:0; background:var(--panel); display:grid; place-items:center; } .rondBouton:hover { background:var(--panel2); }
+  .rondBouton { width:44px; height:44px; border-radius:50%; border:0; background:var(--panel2); display:grid; place-items:center; color:var(--muted); flex:none; } .rondBouton:hover { background:#1e3a50; color:var(--text); } .rondBouton span { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  #mainsLibres[aria-pressed="true"] { color:var(--vert); }
 
-  /* Le tableau : cartes, cercle, cartes */
-  #plan { min-height:0; display:grid; grid-template-columns:minmax(230px, 330px) minmax(380px, 1fr) minmax(230px, 330px); gap:26px; }
-  .cote { min-height:0; overflow-y:auto; scrollbar-width:none; display:flex; flex-direction:column; gap:12px; padding:2px 2px 22px; }
-  #centre { min-width:0; min-height:0; display:flex; flex-direction:column; align-items:center; position:relative; }
+  /* Les planètes */
+  #cam { position:fixed; inset:0; z-index:2; pointer-events:none; transform-origin:50% 50%; }
+  .planete { position:absolute; left:0; top:0; width:124px; margin:-46px 0 0 -62px; padding:0; border:0; background:none; text-align:center; pointer-events:auto; will-change:transform; }
+  .planete i { display:grid; place-items:center; width:84px; height:84px; margin:0 auto 7px; border-radius:50%; color:var(--cyan); background:radial-gradient(circle at 35% 28%, #2a5876, #10263a 62%, #0a1724); box-shadow:0 0 0 1px #4fd6ff40, 0 0 28px #4fd6ff26; transition:box-shadow .25s, transform .25s; }
+  .planete svg.ic { width:27px; height:27px; } .planete b { display:block; font-weight:600; font-size:16px; color:var(--white); } .planete small { display:block; color:var(--muted); font-size:13.5px; line-height:1.3; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  body[data-bas='1'] .planete { margin-top:-34px; } body[data-bas='1'] .planete i { width:64px; height:64px; margin-bottom:4px; }
+  .planete:hover i, .planete:focus-visible i { box-shadow:0 0 0 2px var(--cyan), 0 0 50px #4fd6ff80; transform:scale(1.12); } .planete:focus-visible { outline:0; }
+  .planete.alerte i { color:var(--amber); box-shadow:0 0 0 2px #ffb54790, 0 0 34px #ffb54740; } .planete.alerte small { color:var(--amber); }
 
-  /* Le cercle */
-  #reacteur { width:var(--cote); height:var(--cote); flex:none; border:0; background:none; padding:0; position:relative; border-radius:50%;
-              transition:transform .2s cubic-bezier(.3,1.8,.5,1); -webkit-tap-highlight-color:transparent; }
-  #reacteur:hover { transform:scale(1.012); } #reacteur:active { transform:scale(.97); }
+  /* Le cercle : au milieu, puis en haut à gauche quand une page est ouverte */
+  #reacteur { position:fixed; left:var(--cx, 50vw); top:var(--cy, 42vh); width:var(--cote, 380px); height:var(--cote, 380px); transform:translate(-50%, -50%); z-index:1; border:0; background:none; padding:0; border-radius:50%; -webkit-tap-highlight-color:transparent; }
+  #reacteur.glisse { transition:left .85s cubic-bezier(.7,0,.2,1), top .85s cubic-bezier(.7,0,.2,1), width .85s cubic-bezier(.7,0,.2,1), height .85s cubic-bezier(.7,0,.2,1); }
+  body[data-page] #reacteur { z-index:7; }
   #reacteur svg { position:absolute; inset:7%; width:86%; height:86%; overflow:visible; } #onde { position:absolute; inset:-7%; width:114%; height:114%; pointer-events:none; }
-  .lien { position:absolute; top:calc(var(--cote) / 2); height:1px; width:calc(50% - var(--cote) * .57 + 18px); pointer-events:none; overflow:hidden; background:linear-gradient(90deg, #4fd6ff66, #4fd6ff14); }
-  .lien.g { left:-18px; transform:scaleX(-1); } .lien.d { right:-18px; }
-  .lien::after { content:""; position:absolute; inset:0; width:70px; background:linear-gradient(90deg, transparent, #bff4ff, transparent); animation:file 5s linear infinite; }
-  @keyframes file { from { transform:translateX(-70px); } 60%, to { transform:translateX(600px); } }
-  body.pense .lien::after { animation-duration:1.4s; } body.parle .lien::after { animation-duration:2.2s; }
   .anneau { transform-origin:200px 200px; }
   .a1 { animation:tourne 40s linear infinite; } .a2 { animation:tourne 24s linear infinite reverse; }
   .a3 { animation:tourne 14s linear infinite; } .a4 { animation:tourne 60s linear infinite reverse; }
@@ -6195,83 +6232,51 @@ PAGE = r"""<!doctype html>
   @keyframes voix { from { transform:scale(.96); } to { transform:scale(1.14); } }
   body.reveil #reacteur { animation:flash .5s ease-out; } @keyframes flash { 40% { filter:brightness(1.8); } }
 
-  #statut { margin:calc(var(--cote) * .07) 0 0; color:var(--white); font-size:20px; font-weight:600; min-height:1.45em; text-align:center; } body.ecoute #statut, body.suivi #statut { color:var(--cyan); } body.pense #statut { color:var(--amber); }
-  #aide { color:var(--muted); font-size:14px; margin:1px 12px 10px; text-align:center; min-height:1.4em; }
-  .commandes { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; margin-bottom:12px; }
-  .pilule { display:inline-flex; align-items:center; gap:7px; border:0; background:var(--panel); color:var(--text); border-radius:99px; padding:8px 14px; font-size:13.5px; min-height:38px; max-width:230px; }
-  .pilule:hover { background:var(--panel2); } .pilule svg.ic { width:18px; height:18px; color:var(--muted); } .pilule[aria-pressed="true"] svg.ic { color:var(--vert); } .pilule.alerte { background:#2a2011; color:var(--amber); }
-  select.pilule { appearance:none; text-overflow:ellipsis; } select.pilule option { background:var(--panel); }
 
-  /* Conversation */
-  #fil { width:100%; max-width:660px; flex:1 1 0; min-height:0; display:flex; flex-direction:column; gap:8px; overflow-y:auto; scrollbar-width:thin; scrollbar-color:var(--line) transparent; padding:4px 2px; }
-  #fil > :first-child { margin-top:auto; }
-  #centre #fil { -webkit-mask:linear-gradient(transparent, #000 22px); mask:linear-gradient(transparent, #000 22px); }
-  .bulle { max-width:86%; align-self:flex-start; padding:10px 14px; border-radius:18px 18px 18px 5px; background:var(--panel2); white-space:pre-wrap; overflow-wrap:anywhere; animation:entre .25s ease-out; }
-  .bulle.moi { align-self:flex-end; border-radius:18px 18px 5px 18px; background:#0b5c7d; color:#fff; } .bulle.erreur { background:#3a2614; color:#ffd59a; } .bulle .qui { display:none; }
+  /* Parler et écrire : en bas à l'accueil, à gauche dans une page */
+  #pied { position:fixed; z-index:7; left:50%; bottom:0; width:min(640px, calc(100vw - 32px)); transform:translateX(-50%); display:flex; flex-direction:column; align-items:center; padding-bottom:20px; }
+  #statut { color:var(--white); font-size:18px; font-weight:600; min-height:1.45em; text-align:center; } body.ecoute #statut, body.suivi #statut { color:var(--cyan); } body.pense #statut { color:var(--amber); }
+  #aide { color:var(--muted); font-size:14px; margin:0 0 10px; text-align:center; min-height:1.4em; }
+  .pilule { display:inline-flex; align-items:center; gap:7px; border:0; background:var(--panel); color:var(--text); border-radius:99px; padding:8px 14px; font-size:13.5px; min-height:38px; max-width:200px; } .pilule svg.ic { width:18px; height:18px; } #micro { margin-bottom:10px; background:#2a2011; color:var(--amber); }
+  select.pilule { appearance:none; text-overflow:ellipsis; color:var(--muted); } select.pilule option { background:var(--panel); color:var(--text); }
+  #fil { width:100%; display:flex; flex-direction:column; gap:8px; overflow-y:auto; scrollbar-width:thin; scrollbar-color:var(--line) transparent; padding:22px 2px 12px; max-height:min(38vh, 340px); -webkit-mask:linear-gradient(transparent, #000 22px); mask:linear-gradient(transparent, #000 22px); transition:opacity .5s; }
+  body:not([data-page]) #fil.vieux { opacity:0; pointer-events:none; max-height:0; padding:0; }
+  .bulle { max-width:88%; align-self:flex-start; padding:10px 14px; border-radius:18px 18px 18px 5px; background:var(--panel2); box-shadow:0 6px 24px #0006; white-space:pre-wrap; overflow-wrap:anywhere; animation:entre .25s ease-out; }
+  .bulle.moi { align-self:flex-end; border-radius:18px 18px 5px 18px; background:#0b5c7d; color:#fff; } .bulle.erreur { background:#3a2614; color:#ffd59a; } .bulle .qui { display:none; } body[data-page] .avant { display:none; }
   @keyframes entre { from { opacity:0; transform:translateY(6px); } }
-  #idees { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin:auto 0; } #fil:not(:empty) ~ #idees { display:none; } #centre #fil:empty { flex:0 0 0; padding:0; }
-  #idees button { background:var(--panel2); border:0; border-radius:99px; padding:10px 15px; font-size:14px; }
-  #formulaire { width:100%; max-width:660px; padding:10px 0 20px; display:flex; gap:8px; }
-  #formulaire input { flex:1; min-width:0; padding:12px 18px; border-radius:99px; border:1px solid var(--line); background:var(--panel); font-size:15.5px; } #formulaire input:focus { outline:0; border-color:var(--cyan); } #formulaire input::placeholder, .sSaisie input::placeholder { color:var(--muted); }
-  #formulaire button { width:48px; height:48px; border-radius:50%; border:0; background:var(--cyan); color:#04202c; display:grid; place-items:center; flex:none; }
+  #idees { display:none; flex-wrap:wrap; gap:8px; margin-bottom:12px; width:100%; } body[data-page] #idees { display:flex; } #idees button { background:var(--panel2); border:0; border-radius:99px; padding:9px 14px; min-height:40px; font-size:14.5px; color:var(--cyan); text-align:left; } #idees button:hover { background:#1e3a50; }
+  #formulaire { width:100%; display:flex; gap:8px; align-items:center; }
+  #formulaire input { flex:1; min-width:0; padding:11px 18px; border-radius:99px; border:1px solid var(--line); background:#0f1a26f2; font-size:15.5px; } #formulaire input:focus { outline:0; border-color:var(--cyan); } #formulaire input::placeholder, .sSaisie input::placeholder { color:var(--muted); }
+  #envoyer { background:var(--cyan); color:#04202c; } #envoyer:hover { background:#8ce5ff; color:#04202c; }
+  #dock { position:fixed; left:24px; bottom:20px; z-index:3; display:flex; gap:8px; transition:opacity .3s; } #dock button { width:auto; min-width:60px; height:60px; border-radius:18px; border:0; background:#0f1a26d9; color:var(--muted); font-size:12px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; padding:0 9px; } #dock button:hover { background:var(--panel2); color:var(--text); } #dock svg.ic { width:21px; height:21px; }
 
-  /* Un écran est ouvert : tout se tasse à gauche, le cercle reste visible */
-  #scene { transition:padding .32s cubic-bezier(.2,.9,.3,1); } body.pousse { background-position:calc(var(--tiroir) / -2) 0; --cote:min(43vh, 27vw, 430px); } body.pousse #droite, body.pousse .lien.d { display:none; }
-  body.pousse #scene { padding-right:calc(var(--tiroir) + 26px); } body.pousse #plan { grid-template-columns:minmax(200px, 300px) minmax(340px, 1fr); }
-  @media (max-width:1300px) { body.pousse #gauche, body.pousse .lien.g { display:none; } body.pousse #plan { grid-template-columns:1fr; } }
-  @media (max-width:1020px) { body.pousse #scene { padding-right:16px; } }
-
-  /* Tiroir à droite : un écran du cell, sans quitter le cercle des yeux */
-  #tiroir { position:fixed; top:0; right:0; bottom:0; width:min(var(--tiroir), calc(100vw - var(--rail))); z-index:44; background:#08111bf5; border-left:1px solid var(--line); box-shadow:-30px 0 60px #0008; transform:translateX(105%); visibility:hidden; transition:transform .32s cubic-bezier(.2,.9,.3,1), visibility 0s .32s; }
-  #tiroir.ouvert { transform:none; visibility:visible; transition:transform .32s cubic-bezier(.2,.9,.3,1); } #tiroir iframe { width:100%; height:100%; border:0; display:block; }
-  #tFermer { position:absolute; top:14px; right:16px; z-index:2; background:var(--panel2); }
-
-  @media (max-width:1120px) { #plan { grid-template-columns:minmax(200px, 260px) minmax(340px, 1fr) minmax(200px, 260px); gap:16px; } #scene { padding:16px 16px 0; } }
-  @media (max-width:900px) { body { overflow:auto; --rail:76px; --cote:min(60vw, 340px); } #rail { position:sticky; top:0; height:100vh; } #scene { height:auto; min-height:100vh; } .lien { display:none; }
-    #plan { grid-template-columns:1fr 1fr; } #centre { grid-column:1 / -1; order:-1; } #centre #fil { max-height:40vh; } .cote { overflow:visible; } }
-  @media (max-height:760px) { .commandes { margin-bottom:6px; } body { --cote:min(38vh, 31vw); } #aide { margin-bottom:6px; } #rail button { font-size:11px; min-height:48px; } }
+  /* La page d'un onglet */
+  #page { position:fixed; inset:0; z-index:5; transform-origin:0 0; background:radial-gradient(60% 80% at 18% 30%, #0f3a58, #081824 55%, #050c14); }
+  #contenu { position:absolute; left:calc(var(--gauche) + 70px); right:0; top:0; bottom:0; overflow:auto; scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
+  #details { max-width:860px; padding:34px 40px 40px 0; display:flex; flex-direction:column; gap:14px; } #details h2 { display:flex; align-items:center; gap:14px; margin:0 0 6px; font-size:40px; line-height:1.1; font-weight:680; letter-spacing:-.025em; color:var(--white); } #details h2 svg.ic { width:36px; height:36px; color:var(--cyan); }
+  #contenu iframe { width:100%; max-width:760px; height:100%; border:0; display:block; }
+  #reculer { position:fixed; top:20px; right:28px; z-index:8; display:flex; align-items:center; gap:9px; border:0; background:var(--panel2); border-radius:99px; padding:10px 18px; min-height:44px; } #reculer:hover { background:#1e3a50; }
+  body[data-page] #pied { left:34px; transform:none; width:var(--gauche); top:calc(var(--cy) + var(--cote) * .58); align-items:stretch; } body[data-page] .bulle { box-shadow:none; } body[data-page] #fil { flex:1 1 0; min-height:0; max-height:none; } body[data-page] #fil > :first-child { margin-top:0; }
+  body[data-page] header, body[data-page] #dock { opacity:0; pointer-events:none; } body[data-page] header *, body[data-page] #dock * { pointer-events:none; } body[data-page] #aide, body[data-page] #revoir { display:none; } body[data-page] #statut { margin-bottom:4px; }
+  @media (max-width:1100px) { :root { --gauche:310px; } #pied { width:calc(100vw - 520px); } #contenu { left:calc(var(--gauche) + 50px); } #dock button { min-width:48px; font-size:0; gap:0; height:48px; } #details { padding-right:20px; } }
+  @media (max-width:900px) { #dock { display:none; } #pied { width:min(640px, calc(100vw - 32px)); } }
+  @media (max-width:760px) { header { left:16px; right:16px; } .etatPc, #choixMicro { display:none; } #dock { display:none; } .planete { width:88px; margin:-32px 0 0 -44px; } .planete i { width:60px; height:60px; } .planete b { font-size:13.5px; } .planete small { font-size:12px; }
+    #page { overflow:auto; } #contenu { left:0; padding:0 16px; bottom:46vh; top:70px; } #details { padding:0 0 20px; } body[data-page] #reacteur { opacity:0; pointer-events:none; } body[data-page] #pied { left:16px; right:16px; width:auto; top:auto; height:44vh; } }
 /*DYN_CSS*/
-  /* Les cartes, comme sur le cell */
-  #grille { display:none; }
-  .carte { border:0; border-radius:18px; padding:14px 16px 15px; min-height:0; background-color:#0f1a26d9; flex:none; transition:background-color .2s, box-shadow .25s, transform .2s; }
-  .carte:hover { background-color:var(--panel2); box-shadow:0 0 0 1px #4fd6ff55, 0 0 26px #4fd6ff1f; } .carte .coin { display:none; } .carte.alerte { box-shadow:inset 0 0 0 1px #6a4a1c; }
-  .titre { font-size:14px; letter-spacing:0; text-transform:none; } .titre span:last-child { letter-spacing:0; }
-  .gros { font-size:32px; font-weight:600; letter-spacing:-.02em; } .gros small { font-size:14px; font-weight:400; letter-spacing:0; }
-  .ligne { font-size:15px; } .ligne.pale, .vide { font-size:13.5px; } #cNouvelles .ligne { white-space:normal; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; margin-top:8px; line-height:1.35; } #hTexte, #liTexte { white-space:normal; }
-  #cOr .rangee { display:flex; align-items:flex-end; justify-content:space-between; gap:12px; } #cOr canvas { width:42%; height:44px; } #cOr .gros { font-size:26px; white-space:nowrap; } .hausse { color:var(--vert) !important; } .baisse { color:var(--red) !important; }
+  #grille, #sujet { display:none; }
   .squelette { background:linear-gradient(90deg, #142536 25%, #20384d 50%, #142536 75%); background-size:200% 100%; }
-  #sujet { left:auto; width:min(var(--tiroir), calc(100vw - var(--rail))); background:#08111bf7; border-left:1px solid var(--line); box-shadow:-30px 0 60px #0008; padding:0 22px 20px; z-index:43; }
-  .sTete { top:0; margin:0 -22px; padding:14px 22px; background:#08111b; box-shadow:none; border-bottom:1px solid var(--line); }
-  .sTitre { font-size:20px; font-weight:600; letter-spacing:0; text-transform:none; color:var(--white); text-shadow:none; } .sStatut { font-size:13px; letter-spacing:0; text-transform:none; }
-  .sBloc { border:0; border-radius:18px; padding:14px 16px; } .sBloc h3 { font-size:14px; letter-spacing:0; text-transform:none; } .sBloc h3 span { letter-spacing:0; } .sGros { font-weight:600; }
-  .sRetour, .sSaisie button, .vBoutons a, .vBoutons button { border:0; background:var(--panel2); padding:9px 15px; font-size:14px; } .sSaisie svg.ic { width:20px; height:20px; } .sSaisie input { border:0; background:var(--panel2); border-radius:99px; padding:10px 16px; } .sSaisie input:focus { outline:1px solid var(--cyan); }
-  .sLigne, .sLien { font-size:15px; border-color:var(--line); } .separateur { font-size:13px; letter-spacing:0; text-transform:none; } .photo { border:0; border-radius:14px; } .photo i { letter-spacing:0; text-transform:none; font-size:11px; }
-  @media (prefers-reduced-motion: reduce) { .anneau, #coeur, .lien::after { animation:none !important; } #tiroir { transition:none; } }
+  .sBloc { background:#0f1a26d9; border:0; border-radius:18px; padding:16px 18px; } .sBloc h3 { font-size:14.5px; letter-spacing:0; text-transform:none; } .sBloc h3 span { letter-spacing:0; } .sGros { font-weight:650; font-size:52px; letter-spacing:-.02em; } .sGros small { font-size:16px; letter-spacing:0; }
+  .sSaisie button, .vBoutons a, .vBoutons button { border:0; background:var(--panel2); padding:9px 15px; font-size:14px; } .sSaisie svg.ic { width:20px; height:20px; } .sSaisie input { border:0; background:var(--panel2); border-radius:99px; padding:10px 16px; } .sSaisie input:focus { outline:1px solid var(--cyan); }
+  .sLigne, .sLien { font-size:16px; border-color:var(--line); padding:11px 0; } .sLigne .pale, .sLien small { font-size:13.5px; } .separateur { display:none; } .photo { border:0; border-radius:14px; } .photo i { letter-spacing:0; text-transform:none; font-size:11px; }
+  @media (prefers-reduced-motion: reduce) { .anneau, #coeur { animation:none !important; } #reacteur.glisse { transition:none; } }
 </style></head>
 <body class="repos">
-<nav id="rail" aria-label="Menu">
-  <button data-aller="" aria-current="page"><i data-i="accueil"></i>Accueil</button>
-  <button data-aller="trading"><i data-i="courbe"></i>Trading</button>
-  <button data-aller="depenses"><i data-i="argent"></i>Dépenses</button>
-  <button data-aller="habitudes"><i data-i="coche"></i>Habitudes</button>
-  <button data-aller="focus"><i data-i="cible"></i>Focus</button>
-  <button data-aller="lecon"><i data-i="livre"></i>Leçon</button>
-  <button data-aller="traduire"><i data-i="langue"></i>Traduire</button>
-  <button data-aller="papier"><i data-i="papier"></i>Papier</button>
-  <button data-aller="photos"><i data-i="photo"></i>Photos</button>
-  <span class="pousse"></span>
-  <button data-aller="reglages"><i data-i="regler"></i>Réglages</button>
-</nav>
-<div id="scene">
+<canvas id="ciel" aria-hidden="true"></canvas>
 <header>
   <div><h1 id="salut">Bonjour</h1><div id="date"></div></div>
-  <div class="droiteHaut"><div class="etatPc" id="sous" role="status">En ligne</div>
+  <div class="droiteHaut"><select class="pilule" id="choixMicro" aria-label="Micro à utiliser" hidden></select><div class="etatPc" id="sous" role="status">En ligne</div>
     <button class="rondBouton" data-aller="messages" aria-label="Messages de Jarvis"><i data-i="cloche"></i></button><b id="heure">--:--</b></div>
 </header>
-<div id="plan">
-<div class="cote" id="gauche"></div>
-<div id="centre">
-<span class="lien g"></span><span class="lien d"></span>
 <button id="reacteur" aria-label="Parler à Jarvis (ou le faire taire s'il parle)"><canvas id="onde" aria-hidden="true"></canvas>
 <svg viewBox="0 0 400 400" aria-hidden="true">
   <defs>
@@ -6289,28 +6294,23 @@ PAGE = r"""<!doctype html>
      <circle class="trait" cx="200" cy="200" r="100" stroke-width="1"/></g>
   <circle id="coeur" cx="200" cy="200" r="78"/>
 </svg></button>
-<div id="statut">En veille</div>
-<p id="aide">Dites « Jarvis », cliquez sur le cercle ou appuyez sur Espace.</p>
-<div class="commandes">
-  <button class="pilule dyn" id="mainsLibres" aria-pressed="true"><i data-i="micro"></i><span></span></button>
+<nav id="cam" aria-label="Onglets"></nav>
+<div id="dock"><button data-aller="focus"><i data-i="cible"></i>Focus</button><button data-aller="traduire"><i data-i="langue"></i>Traduire</button><button data-aller="papier"><i data-i="papier"></i>Papier</button><button data-aller="reglages"><i data-i="regler"></i>Réglages</button></div>
+<section id="page" hidden aria-label="Page ouverte"><div id="contenu"><div id="details"><h2 id="titrePage"></h2></div></div></section>
+<button id="reculer" hidden><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 6l-6 6 6 6M5 12h14"/></svg>Reculer</button>
+<div id="pied">
+  <div id="fil" class="vieux" aria-live="polite"></div>
+  <div id="idees"></div>
+  <div id="statut">En veille</div>
+  <div id="aide"></div>
   <button class="pilule dyn" id="micro" hidden><i data-i="micro"></i><span>Activer le micro</span></button>
-  <button class="pilule dyn" id="taire"><i data-i="muet"></i><span>Silence</span></button>
-  <select class="pilule" id="choixMicro" aria-label="Micro à utiliser" hidden></select>
+  <form id="formulaire"><button type="button" class="rondBouton" id="mainsLibres" aria-pressed="true"><i data-i="micro"></i><span></span></button>
+    <input id="texte" placeholder="Écrire à Jarvis" autocomplete="off"><button class="rondBouton" id="envoyer" aria-label="Envoyer"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+    <button type="button" class="rondBouton" id="taire" title="Silence"><i data-i="muet"></i><span>Silence</span></button><button type="button" class="rondBouton" id="revoir" title="Revoir la discussion"><i data-i="bulle"></i><span>Revoir la discussion</span></button></form>
 </div>
-<div id="fil" aria-live="polite"></div>
-<div id="idees"><button class="dyn">Fais-moi un récap</button><button class="dyn">Quel est le prix de l'or ?</button><button class="dyn">Mets de la musique</button><button class="dyn">Qu'est-ce que j'ai demain ?</button></div>
-<form id="formulaire"><input id="texte" placeholder="Écrire à Jarvis" autocomplete="off"><button class="dyn" aria-label="Envoyer"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></form>
-</div>
-<div class="cote" id="droite"></div>
-</div>
-</div>
-<aside id="tiroir" aria-label="Écran ouvert"><button class="rondBouton" id="tFermer" aria-label="Fermer"><i data-i="croix"></i></button></aside>
 <!--CARTES-->
 <script>
 /*ICONES*/
-// Les cartes se placent de chaque côté du cercle.
-for (const [ou, ids] of [['gauche', ['cMeteo', 'cOr', 'cHockey', 'cNouvelles']], ['droite', ['cAgenda', 'cCourriels', 'cRappels', 'cListes']]])
-  ids.forEach(i => { const c = document.getElementById(i); if (c) document.getElementById(ou).appendChild(c); });
 /*CARTES_JS*/
 
 const $ = id => document.getElementById(id), corps = document.body, fil = $('fil');
@@ -6325,17 +6325,18 @@ function horloge() { const d = new Date(), h = d.getHours(); $('salut').textCont
 horloge(); setInterval(horloge, 10000);
 
 function bulle(texte, qui, suite) {
-  if (suite && qui === 'jarvis' && dernierJarvis) { dernierJarvis.lastChild.textContent += ' ' + texte; fil.scrollTop = fil.scrollHeight; return; }
+  if (suite && qui === 'jarvis' && dernierJarvis) { dernierJarvis.lastChild.textContent += ' ' + texte; fil.scrollTop = fil.scrollHeight; frais(); return; }
   const d = document.createElement('div'); d.className = 'bulle ' + (qui === 'moi' ? 'moi' : qui === 'erreur' ? 'erreur' : '');
   const q = document.createElement('span'); q.className = 'qui'; q.textContent = qui === 'moi' ? 'Vous' : qui === 'erreur' ? 'Erreur' : 'Jarvis';
   d.appendChild(q); d.appendChild(document.createTextNode(texte)); fil.appendChild(d);
   while (fil.children.length > 40) fil.firstChild.remove();
-  fil.scrollTop = fil.scrollHeight; dernierJarvis = qui === 'jarvis' ? d : null; }
+  fil.scrollTop = fil.scrollHeight; dernierJarvis = qui === 'jarvis' ? d : null; frais(); }
+let tFrais = 0; function frais() { fil.classList.remove('vieux'); clearTimeout(tFrais); tFrais = setTimeout(function vieillir() { if (etat === 'repos') fil.classList.add('vieux'); else tFrais = setTimeout(vieillir, 4000); }, 22000); }
 function changeEtat(v) { const avant = etat; etat = v; corps.className = v; taper($('statut'), libelles[v] || v);
   if (v !== avant && (v === 'ecoute' || v === 'parle')) balayer(); if (v === 'repos' && !sujetOuvert) finCarte();
   if (v !== 'ecoute' && v !== 'suivi') corps.style.setProperty('--niveau', 0); }
 function majMainsLibres() { $('mainsLibres').setAttribute('aria-pressed', mainsLibres);
-  $('mainsLibres').querySelector('span').textContent = mainsLibres ? '« Jarvis » activé' : '« Jarvis » désactivé';
+  $('mainsLibres').title = $('mainsLibres').querySelector('span').textContent = mainsLibres ? 'Répond à « Jarvis » : activé' : 'Répond à « Jarvis » : désactivé';
   $('aide').textContent = mainsLibres ? 'Dites « Jarvis », cliquez sur le cercle ou appuyez sur Espace.' : 'Cliquez sur le cercle ou appuyez sur Espace pour parler.';
   envoyer({ t: 'mains_libres', v: mainsLibres }); }
 function envoyer(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
@@ -6360,7 +6361,7 @@ async function demarrerMicro() {
 
 function connecter() {
   ws = new WebSocket(`ws://${location.host}/ws`);
-  ws.onopen = () => { $('sous').textContent = 'En ligne'; $('sous').classList.remove('coupe'); envoyer({ t: 'mains_libres', v: mainsLibres }); demarrerMicro(); };
+  ws.onopen = () => { $('sous').textContent = 'En ligne'; $('sous').classList.remove('coupe'); envoyer({ t: 'mains_libres', v: mainsLibres }); if (page) envoyer({ t: 'page', v: page }); demarrerMicro(); };
   ws.onclose = () => { $('sous').textContent = 'Reconnexion…'; $('sous').classList.add('coupe'); if (rec && rec.state !== 'inactive') rec.stop(); setTimeout(connecter, 2000); };
   ws.onmessage = e => { const m = JSON.parse(e.data);
     if (m.t === 'etat') changeEtat(m.v);
@@ -6368,6 +6369,7 @@ function connecter() {
     else if (m.t === 'moi') bulle(m.texte, 'moi');
     else if (m.t === 'jarvis') bulle(m.texte, 'jarvis', m.suite);
     else if (m.t === 'erreur') bulle(m.texte, 'erreur');
+    else if (m.t === 'aller') aller(m.v);
     else if (m.t === 'photos') afficherPhotos(m.q);
     else if (m.t === 'micro') $('aide').textContent = 'Je t\'entends faiblement. Approche-toi du micro, ou choisis-en un autre ici.';
     else if (m.t === 'jeu') $('sous').textContent = m.v ? 'Mode jeu' + (m.nom ? ' : ' + m.nom : '') : 'En ligne';
@@ -6383,67 +6385,148 @@ $('mainsLibres').onclick = () => { mainsLibres = !mainsLibres; try { localStorag
 document.addEventListener('keydown', e => { if (e.code === 'Space' && !['INPUT', 'BUTTON', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) { e.preventDefault(); $('reacteur').click(); } });
 $('formulaire').onsubmit = e => { e.preventDefault(); const t = $('texte'); if (t.value.trim()) { envoyer({ t: 'texte', v: t.value.trim() }); t.value = ''; } };
 
-$('idees').onclick = e => { const b = e.target.closest('button'); if (b) envoyer({ t: 'texte', v: b.textContent }); };
+$('idees').onclick = e => { const b = e.target.closest('button'); if (b) { envoyer({ t: 'texte', v: b.textContent }); b.remove(); } };
+$('revoir').onclick = () => { if (!fil.children.length) return; if (fil.classList.contains('vieux')) { frais(); fil.scrollTop = fil.scrollHeight; } else fil.classList.add('vieux'); };
+const dessin = d => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`, calme = matchMedia('(prefers-reduced-motion: reduce)').matches;
+Object.assign(ICONES, { agenda:'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', courriel:'M3 6h18v12H3zM3 7l9 7 9-7', meteo:'M7 18a4 4 0 0 1 0-8 6 6 0 0 1 11.500 1.500A3.300 3.300 0 0 1 18 18z', rappel:'M12 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM12 9v4l3 2M5 3L2 6M19 3l3 3', liste:'M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01', journal:'M4 5h13v14H5a1 1 0 0 1-1-1zM17 9h3v9a1 1 0 0 1-1 1h-2M7 9h7M7 12h7M7 15h4', hockey:'M6 4l5 12h7M18 4l-5 12H6M4 20h16' });
 
-/* ---------- Menu et tiroir : les écrans du cell s'ouvrent à droite ---------- */
-let cadre = null, ecran = '';
-function pousser() { corps.classList.toggle('pousse', !!(ecran || sujetOuvert)); setTimeout(tailleOnde, 60); }
-function menu(v) { document.querySelectorAll('#rail [data-aller]').forEach(b => b.dataset.aller === v ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')); }
-function fermerTiroir() { ecran = ''; pousser(); $('tiroir').classList.remove('ouvert'); menu(''); if (cadre) try { cadre.contentWindow.quitterCadre(); } catch (e) {} }
-function allerA(v) {
-  if (sujetOuvert) fermerSujet(false);
-  if (!v || v === ecran) { fermerTiroir(); return; }
-  if (v === 'photos') { fermerTiroir(); ouvrirSujet({ id: '', titre: 'Photos' }); menu('photos'); return; }
-  ecran = v; menu(v); pousser(); $('tiroir').classList.add('ouvert');
-  if (!cadre) { cadre = document.createElement('iframe'); cadre.title = 'Écran de Jarvis'; cadre.allow = 'microphone; clipboard-write'; cadre.src = '/auto?ecran=' + v; $('tiroir').appendChild(cadre);
-    cadre.addEventListener('load', () => { try { cadre.contentWindow.document.addEventListener('keydown', e => { if (e.key === 'Escape') fermerTiroir(); }); if (ecran && ecran !== v) cadre.contentWindow.allerEcran(ecran); } catch (e) {} }); }
-  else try { cadre.contentWindow.allerEcran(v); } catch (e) { cadre.src = '/auto?ecran=' + v; }
+/* ---------- Les onglets. « ecran » : un écran du cell ; « carte » : une page avec les détails et les photos ---------- */
+const ONGLETS = {
+  trading:{ n:'Trading', i:'courbe', ecran:1, dit:'Voilà ton trading. On regarde quoi ?', idees:['Mes résultats de la semaine', 'Analyse mon trading', "Quel est le prix de l'or ?"] },
+  agenda:{ n:'Agenda', i:'agenda', carte:'cAgenda', q:"Qu'est-ce que j'ai à mon agenda aujourd'hui et demain ?", idees:['Quel est mon prochain rendez-vous ?', 'Mes rappels'] },
+  courriels:{ n:'Courriels', i:'courriel', carte:'cCourriels', q:'Lis-moi mes courriels importants.', idees:['Résume mes courriels non lus'] },
+  meteo:{ n:'Météo', i:'meteo', carte:'cMeteo', q:"Quelle météo pour aujourd'hui et demain ?", idees:['Est-ce que je pars plus tôt demain ?', 'Comment je m\'habille ?'] },
+  rappels:{ n:'Rappels', i:'rappel', carte:'cRappels', q:'Quels sont mes rappels ?', idees:['Rappelle-moi de sortir les poubelles à 20 h'] },
+  listes:{ n:'Listes', i:'liste', ecran:1, dit:'Voilà tes listes. Dis-moi quoi ajouter.', idees:["Qu'est-ce qu'il y a sur ma liste d'épicerie ?", 'Mes tâches'] },
+  depenses:{ n:'Dépenses', i:'argent', ecran:1, dit:'Voilà tes dépenses. On regarde quoi ?', idees:["Combien j'ai dépensé ce mois-ci ?", 'Fais-moi un plan pour économiser', 'Combien je peux dépenser ?'] },
+  habitudes:{ n:'Habitudes', i:'coche', ecran:1, dit:'Voilà tes habitudes. Tu en as fait une ?', idees:['Mes habitudes'] },
+  nouvelles:{ n:'Nouvelles', i:'journal', carte:'cNouvelles', q:'Quelles sont les nouvelles ?', photos:'auto', idees:["Quoi de neuf sur l'or ?"] },
+  lecon:{ n:'Leçon', i:'livre', ecran:1, dit:'Voilà ta leçon. Si quelque chose n\'est pas clair, demande-moi.', idees:['Explique-moi ça plus simplement', 'Donne-moi un exemple'] },
+  hockey:{ n:'Canadiens', i:'hockey', carte:'cHockey', q:"C'est quoi le résultat du Canadien ?", photos:'Canadiens de Montréal', idees:['C\'est quand le prochain match ?'] },
+  photos:{ n:'Photos', i:'photo', carte:'', dit:'De quoi tu veux voir des photos ?', idees:['Montre-moi des photos de Montréal'] },
+  focus:{ n:'Focus', i:'cible', ecran:1, dit:'Combien de temps tu veux travailler ?', idees:['45 minutes de travail', '25 minutes de travail'] },
+  traduire:{ n:'Traduire', i:'langue', ecran:1, dit:'Le traducteur est prêt.', idees:[] },
+  papier:{ n:'Papier', i:'papier', ecran:1, dit:'Montre-moi un papier, je te le lis.', idees:[] },
+  reglages:{ n:'Réglages', i:'regler', ecran:1, dit:'Voilà mes réglages.', idees:['Mets-toi à jour'] },
+  messages:{ n:'Messages', i:'cloche', ecran:1, dit:'Voilà ce que je t\'ai envoyé.', idees:[] } };
+const DEDANS = ['trading', 'agenda', 'courriels', 'meteo', 'rappels', 'listes'], DEHORS = ['depenses', 'habitudes', 'nouvelles', 'lecon', 'hockey', 'photos'], planetes = {};
+[...DEDANS, ...DEHORS].forEach((k, n) => { const b = document.createElement('button'); b.className = 'planete'; b.innerHTML = `<i>${dessin(ICONES[ONGLETS[k].i])}</i><b>${ONGLETS[k].n}</b><small></small>`; b.onclick = () => aller(k); $('cam').appendChild(b); planetes[k] = b;
+  if (!calme) b.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 500, delay: 100 + n * 60, fill: 'backwards' }); });
+document.querySelectorAll('[data-aller]').forEach(b => b.addEventListener('click', () => aller(b.dataset.aller)));
+function valeur(k, t, alerte) { const b = planetes[k]; if (!b) return; b.querySelector('small').textContent = t || ''; b.classList.toggle('alerte', !!alerte); }
+
+/* ---------- Géométrie : tout dépend de la grandeur de la fenêtre ---------- */
+let W = 0, H = 0, G = {}, page = '', occupe = false, temps = 0, zoom = 0, souris = [-1e4, -1e4];
+function mesurer() {
+  W = innerWidth; H = innerHeight; const petit = W < 760, pied = 158, h = H - pied, s = corps.style;
+  G = { cx: W / 2, cy: h / 2 + 10, rx: Math.min(W * (petit ? .37 : .43), 820), ry: h / 2 - (H < 780 ? 62 : 80), e: petit ? .95 : Math.max(.8, Math.min(1.12, (h / 2 - 80) / 285)) }; corps.dataset.bas = H < 780 ? 1 : 0;
+  const c = page ? Math.min(210, H * .25) : Math.min(h * (H < 780 ? .4 : .48), W * (petit ? .46 : .32), 470);
+  const g = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--gauche')) || 400;
+  s.setProperty('--cote', c + 'px'); s.setProperty('--cx', (page ? 34 + g / 2 : G.cx) + 'px'); s.setProperty('--cy', (page ? c / 2 + 34 : G.cy) + 'px');
 }
-document.querySelectorAll('[data-aller]').forEach(b => b.addEventListener('click', () => allerA(b.dataset.aller)));
-$('tFermer').onclick = fermerTiroir; $('cListes').onclick = () => allerA('listes');
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && ecran) fermerTiroir(); });
-const ouvrirSujetBase = ouvrirSujet; ouvrirSujet = o => { if (ecran) fermerTiroir(); ouvrirSujetBase(o); pousser(); };
-const fermerSujetBase = fermerSujet; fermerSujet = h => { fermerSujetBase(h); pousser(); if (!ecran) menu('');
-  fil.querySelectorAll('.separateur').forEach(x => { if (!x.nextElementSibling || !x.nextElementSibling.classList.contains('bulle')) x.remove(); }); };
-const dessin = d => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
-$('sMicro').innerHTML = dessin(ICONES.micro); { const b = $('sPhotosForm').querySelector('button'); b.innerHTML = dessin('M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16 16l5 5'); b.setAttribute('aria-label', 'Chercher'); }
+function placer() {
+  const f = (k, i, r, dec) => { const a = (i + dec) / 6 * Math.PI * 2 + temps * .035, x = Math.cos(a) * G.rx * r, y = Math.sin(a) * G.ry * (r < 1 ? .66 : 1); planetes[k]._xy = [G.cx + x, G.cy + y]; planetes[k].style.transform = `translate(${G.cx + x}px, ${G.cy + y}px) scale(${G.e * (1 + .13 * Math.sin(a))})`; };
+  DEDANS.forEach((k, i) => f(k, i, .59, 0)); DEHORS.forEach((k, i) => f(k, i, 1, .5));
+}
+addEventListener('pointermove', e => { souris = [e.clientX, e.clientY]; });
+const pres = () => Object.values(planetes).some(b => Math.hypot(b._xy[0] - souris[0], b._xy[1] - souris[1]) < 110) || $('cam').contains(document.activeElement);   // on s'arrête pour laisser cliquer
 
-/* ---------- Cartes en plus : or et listes ---------- */
+/* ---------- Ouvrir : la caméra plonge dans la planète ---------- */
+const doux = x => x < .5 ? 4 * x ** 3 : 1 - ((-2 * x + 2) ** 3) / 2;
+const film = (ms, f) => new Promise(ok => { if (calme || document.hidden) { f(1); ok(); return; } const d = performance.now(); (function pas(t) { const x = Math.min(1, Math.max(0, (t - d) / ms)); f(x); x < 1 ? requestAnimationFrame(pas) : ok(); })(d); });
+let cadre = null, suivante = null;
+function remplir(k, o) {
+  const x = ONGLETS[k] || {}; [...fil.children].forEach(e => e.classList.add('avant')); dernierJarvis = null;
+  $('details').hidden = !!x.ecran; if (cadre) cadre.hidden = !x.ecran;
+  if (x.ecran) {
+    if (!cadre) { cadre = document.createElement('iframe'); cadre.title = 'Écran de Jarvis'; cadre.allow = 'microphone; clipboard-write'; cadre.src = '/auto?ecran=' + k; $('contenu').appendChild(cadre);
+      cadre.addEventListener('load', () => { try { cadre.contentWindow.document.addEventListener('keydown', e => { if (e.key === 'Escape') aller(''); }); if (page && page !== k && ONGLETS[page].ecran) cadre.contentWindow.allerEcran(page); } catch (e) {} }); }
+    else try { cadre.contentWindow.allerEcran(k); } catch (e) { cadre.src = '/auto?ecran=' + k; }
+  } else {
+    $('titrePage').innerHTML = dessin(ICONES[x.i || 'photo']); $('titrePage').append(o && o.titre || x.n || 'Photos');
+    const det = x.carte ? details(x.carte, derniereInfos) : ''; $('sDetails').innerHTML = det; $('sDetails').hidden = !det;
+    let ph = o && o.photos || x.photos; if (ph === 'auto') ph = (derniereInfos.nouvelles || [])[0] || 'actualités Québec';
+    blocPhotos.hidden = !(ph || !x.carte); if (ph) chercherPhotos(ph); else { $('sPhotos').innerHTML = ''; $('sPhotosSujet').textContent = ''; $('sPhotosQ').value = ''; }
+    $('contenu').scrollTop = 0;
+  }
+  $('idees').innerHTML = ''; (x.idees || []).forEach(t => { const b = document.createElement('button'); b.className = 'dyn'; b.textContent = t; $('idees').appendChild(b); });
+}
+async function aller(k, o) {
+  if (k && !ONGLETS[k]) return; if (occupe) { suivante = [k, o]; return; }
+  if (k === page) { if (o && o.photos) chercherPhotos(o.photos); return; }
+  occupe = true; const x = ONGLETS[k]; envoyer({ t: 'page', v: k });
+  if (!k) await sortir();
+  else if (page) { page = k; sujetOuvert = x.ecran ? null : k; remplir(k, o); if (!calme) $('contenu').animate([{ opacity: 0, transform: 'scale(.94)' }, { opacity: 1, transform: 'none' }], { duration: 320, easing: 'ease-out' }); annoncer(x, o); }
+  else await entrer(k, x, o);
+  occupe = false; if (suivante) { const [a, b] = suivante; suivante = null; aller(a, b); }
+}
+function annoncer(x, o) { if (o && o.photos) return; if (x.q) envoyer({ t: 'texte', v: x.q }); else if (x.dit) bulle(x.dit, 'jarvis'); }
+async function entrer(k, x, o) {
+  const p = $('page'), b = planetes[k], r = b ? b.querySelector('i').getBoundingClientRect() : { left: souris[0] > 0 ? souris[0] - 30 : W / 2, top: souris[1] > 0 ? souris[1] - 30 : H / 2, width: 60, height: 60 };
+  if (document.activeElement) document.activeElement.blur();
+  page = k; sujetOuvert = x.ecran ? null : k; corps.dataset.page = k; $('reacteur').classList.add('glisse'); mesurer(); remplir(k, o); $('pied').animate([{ opacity: 0 }, { opacity: 0, offset: .7 }, { opacity: 1 }], { duration: calme ? 1 : 950 });
+  p.hidden = false; const cx = r.left + r.width / 2, cy = r.top + r.height / 2, S = Math.min(10, Math.max(W, H) / r.width);
+  if (!calme) p.animate([{ transform: `translate(${r.left}px, ${r.top}px) scale(${r.width / W}, ${r.height / H})`, opacity: 0, borderRadius: '50%' }, { opacity: 1, offset: .4 }, { transform: 'none', opacity: 1, borderRadius: 0 }], { duration: 850, easing: 'cubic-bezier(.7,0,.2,1)' });
+  await film(850, q => { const e = doux(q), z = 1 + (S - 1) * e ** 2.4; $('cam').style.transform = `translate(${(W / 2 - cx) * e * z}px, ${(H / 2 - cy) * e * z}px) scale(${z})`; $('cam').style.opacity = 1 - e ** 4; zoom = Math.sin(q * Math.PI) * 1.4; });
+  zoom = 0; $('cam').style.visibility = 'hidden'; $('reculer').hidden = false; finGlisse(); annoncer(x, o);
+}
+async function sortir() {
+  const p = $('page'); $('reculer').hidden = true; if (cadre) try { cadre.contentWindow.quitterCadre(); } catch (e) {} fermerPhoto(); finCarte();
+  page = ''; sujetOuvert = null; delete corps.dataset.page; $('reacteur').classList.add('glisse'); mesurer(); placer(); [...fil.children].forEach(e => e.classList.remove('avant')); fil.classList.add('vieux'); $('idees').innerHTML = '';
+  const c = $('cam'); c.style.visibility = ''; const m = new DOMMatrix(getComputedStyle(c).transform);
+  if (!calme) p.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: `translate(${W * .3}px, ${H * .3}px) scale(.4)` }], { duration: 420, easing: 'ease-in', fill: 'forwards' }).onfinish = e => { p.hidden = true; e.target.cancel(); }; else p.hidden = true;
+  $('pied').animate([{ opacity: 0 }, { opacity: 1 }], { duration: calme ? 1 : 700 });
+  await film(800, q => { const e = 1 - doux(q); c.style.transform = `translate(${m.e * e}px, ${m.f * e}px) scale(${1 + (m.a - 1) * e})`; c.style.opacity = 1 - e; zoom = -Math.sin(q * Math.PI); });
+  zoom = 0; c.style.transform = c.style.opacity = ''; finGlisse();
+}
+function finGlisse() { setTimeout(() => { $('reacteur').classList.remove('glisse'); tailleOnde(); }, 60); }
+$('reculer').onclick = () => aller('');
+// Les blocs « détails » et « photos » partagés avec le cell s'installent dans la page.
+const blocPhotos = $('sPhotosForm').closest('.sBloc'); $('details').append($('sDetails'), blocPhotos);
+{ const b = $('sPhotosForm').querySelector('button'); b.innerHTML = dessin('M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM16 16l5 5'); b.setAttribute('aria-label', 'Chercher'); }
+ouvrirSujet = o => aller(Object.keys(ONGLETS).find(k => o.id && ONGLETS[k].carte === o.id) || 'photos', o);
+fermerSujet = () => { if (page) aller(''); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && page && !sujetOuvert) aller(''); });   // les pages « sujet » ont déjà leur Échap
+
+/* ---------- Les vraies données sous chaque planète ---------- */
 let or = null;
-function courbe(c, pts, monte) { const d = devicePixelRatio || 1, W = c.width = c.clientWidth * d, H = c.height = c.clientHeight * d, x = c.getContext('2d'); if (pts.length < 4 || !W) return;
-  const a = Math.min(...pts), b = Math.max(...pts) - a || 1; x.beginPath(); pts.forEach((v, i) => x[i ? 'lineTo' : 'moveTo'](4 + i / (pts.length - 1) * (W - 8), H - 4 - (v - a) / b * (H - 8)));
-  x.strokeStyle = monte ? '#4fe0a0' : '#ff7b7b'; x.lineWidth = 2 * d; x.lineJoin = 'round'; x.stroke(); }
-async function chargerOr() {
-  try { const d = await (await fetch('/or')).json(); if (d.erreur) throw new Error(d.erreur); or = d;
-    $('oPrix').textContent = d.prix.toLocaleString('fr-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' $'; $('oMaj').textContent = d.maj;
-    const e = $('oEcart'); e.className = 'ligne pale ' + (d.ecart > 0 ? 'hausse' : d.ecart < 0 ? 'baisse' : '');
-    e.textContent = d.ecart == null ? 'US l\'once' : `${d.ecart > 0 ? '▲ +' : d.ecart < 0 ? '▼ ' : ''}${d.ecart.toLocaleString('fr-CA')} $ (${d.pct.toLocaleString('fr-CA')} %)`;
-    courbe($('oCourbe'), d.points, d.ecart >= 0);
-  } catch (e) { if (!or) { $('oPrix').textContent = '–'; $('oEcart').textContent = 'Prix indisponible'; } }
+async function chargerOr() { try { const d = await (await fetch('/or')).json(); if (d.erreur) throw new Error(d.erreur); or = d; valeur('trading', `Or ${Math.round(d.prix).toLocaleString('fr-CA')} $${d.ecart > 0 ? ' ▲' : d.ecart < 0 ? ' ▼' : ''}`); } catch (e) { if (!or) valeur('trading', ''); } }
+function remplirPlanetes(d) {
+  const n = (x, un, des) => x ? `${x} ${x > 1 ? des : un}` : '', l = d.listes || {}, tout = (l['épicerie'] || []).length + (l['tâches'] || []).length, a = (d.agenda || [])[0], r = (d.rappels || [])[0];
+  valeur('agenda', a ? a.quand : 'Rien de prévu'); valeur('courriels', d.courriels ? n(d.courriels.nb, 'non lu', 'non lus') || 'Tout est lu' : ''); valeur('rappels', r ? r.quand : 'Aucun'); valeur('listes', n(tout, 'chose', 'choses') || 'Vides');
+  valeur('meteo', d.meteo ? `${Math.round(d.meteo.temp)}°, ${d.meteo.ciel || ''}` : '', d.alertes && d.alertes.length); valeur('nouvelles', n((d.nouvelles || []).length, 'titre', 'titres'));
+  if (page && ONGLETS[page].carte) { const det = details(ONGLETS[page].carte, d); if (det) $('sDetails').innerHTML = det; }
 }
-const detailsBase = details;
-details = (id, d) => id !== 'cOr' ? detailsBase(id, d) : !or ? '<div class="vide">Prix indisponible.</div>' :
-  `<div class="sGros">${$('oPrix').textContent} <small class="pale">US l'once</small></div><div class="${$('oEcart').className}">${esc($('oEcart').textContent)}</div><div class="vide">Mis à jour à ${esc(or.maj)}. Prix indicatif : vérifiez sur votre plateforme avant de trader.</div>`;
-function cartesEnPlus(d) { const l = d.listes || {}, e = (l['épicerie'] || []).length, t = (l['tâches'] || []).length;
-  $('liTexte').textContent = e || t ? [e && `${e} à l'épicerie`, t && `${t} tâche${t > 1 ? 's' : ''}`].filter(Boolean).join(' · ') : 'Rien pour l\'instant'; }
+async function chargerInfos() {
+  infosJarvis().then(remplirPlanetes).catch(() => {});
+  try { const d = await (await fetch('/depenses?mois=0')).json(), t = d.total; if (typeof t === 'number') valeur('depenses', t.toLocaleString('fr-CA', { maximumFractionDigits: 0 }) + ' $ ce mois-ci'); } catch (e) {}
+}
 
-/* ---------- Autour du cercle : une couronne de barres qui suit la voix ---------- */
-const onde = $('onde'), o2 = onde.getContext('2d'), calme = matchMedia('(prefers-reduced-motion: reduce)').matches; let lisse = 0, derniere = 0;
-function tailleOnde() { const d = devicePixelRatio || 1; onde.width = onde.clientWidth * d; onde.height = onde.clientHeight * d; if (or) courbe($('oCourbe'), or.points, or.ecart >= 0); }
-addEventListener('resize', tailleOnde); tailleOnde();
-function couronne(ms) {
-  if (!calme) requestAnimationFrame(couronne);
-  if (document.hidden || ms - derniere < (etat === 'repos' ? 45 : 15)) return; derniere = ms;
-  const W = onde.width, R = W / 2, t = ms / 1000, n = 120, rgb = etat === 'pense' ? '255,181,71' : etat === 'parle' ? '214,247,255' : '79,214,255';
+/* ---------- Dessin : étoiles, couronne du cercle, orbites ---------- */
+const onde = $('onde'), o2 = onde.getContext('2d'), ciel = $('ciel'), c2 = ciel.getContext('2d'), etoiles = Array.from({ length: 210 }, () => [Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * .95 + .05]); let lisse = 0, derniere = 0;
+function tailleOnde() { const d = Math.min(2, devicePixelRatio || 1); onde.width = onde.clientWidth * d; onde.height = onde.clientHeight * d; ciel.width = W * d; ciel.height = H * d; }
+function dessinerCiel() {
+  const w = ciel.width, h = ciel.height, d = w / W; c2.clearRect(0, 0, w, h);
+  if (!page || occupe) { c2.lineWidth = d; c2.strokeStyle = `rgba(79,214,255,${occupe ? .04 : .13})`; for (const [x, y] of [[.59, .66], [1, 1]]) { c2.beginPath(); c2.ellipse(G.cx * d, G.cy * d, G.rx * x * d, G.ry * y * d, 0, 0, Math.PI * 2); c2.stroke(); } }
+  c2.lineCap = 'round';
+  for (const s of etoiles) { const z0 = s[2]; s[2] -= calme ? 0 : .0004 + zoom * .016; if (s[2] < .05) s[2] = 1; if (s[2] > 1) s[2] = .06; const z1 = Math.abs(z0 - s[2]) > .5 ? s[2] : z0 + Math.abs(zoom) * .05, f = (z, a) => (a ? h : w) / 2 * (1 + s[a] / z * .55);
+    c2.strokeStyle = `rgba(190,235,255,${(1 - s[2]) * .7})`; c2.lineWidth = (1.15 - s[2]) * 2.1 * d; c2.beginPath(); c2.moveTo(f(z1, 0), f(z1, 1)); c2.lineTo(f(s[2], 0) + .1, f(s[2], 1)); c2.stroke(); }
+}
+function image(ms) {
+  if (!calme) requestAnimationFrame(image);
+  if (document.hidden || ms - derniere < (occupe ? 0 : 30)) return; const dt = Math.min(80, ms - derniere) / 1000; derniere = ms;   // 30 images/s au repos : ménage la carte graphique
+  if (!page && !occupe) { if (!pres() && !calme) temps += dt; placer(); }
+  dessinerCiel();
+  const L = onde.width, R = L / 2, t = ms / 1000, n = 120, rgb = etat === 'pense' ? '255,181,71' : etat === 'parle' ? '214,247,255' : '79,214,255';
   const v = etat === 'parle' ? .4 + .35 * Math.abs(Math.sin(t * 7.3) * Math.sin(t * 3.1)) : etat === 'pense' ? .22 : Math.min(1, parseFloat(corps.style.getPropertyValue('--niveau')) || 0); lisse += (v - lisse) * .25;
-  o2.setTransform(1, 0, 0, 1, 0, 0); o2.clearRect(0, 0, W, W); o2.translate(R, R); o2.lineCap = 'round'; o2.lineWidth = Math.max(1.5, W / 330);
+  o2.setTransform(1, 0, 0, 1, 0, 0); o2.clearRect(0, 0, L, L); o2.translate(R, R); o2.lineCap = 'round'; o2.lineWidth = Math.max(1.5, L / 330);
   for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2 + t * .04, b = .5 + .5 * Math.sin(i * .55 + t * (etat === 'pense' ? 6 : 2.2)) * Math.sin(i * .21 - t * 1.3), l = R * (.012 + .03 * b * .35 + lisse * .085 * b);
     o2.strokeStyle = `rgba(${rgb},${(.22 + .5 * b * (.35 + lisse)).toFixed(3)})`; o2.beginPath(); o2.moveTo(Math.cos(a) * R * .885, Math.sin(a) * R * .885); o2.lineTo(Math.cos(a) * (R * .885 + l), Math.sin(a) * (R * .885 + l)); o2.stroke(); }
 }
-requestAnimationFrame(couronne);
+
+mesurer(); placer(); tailleOnde(); addEventListener('resize', () => { mesurer(); placer(); tailleOnde(); }); requestAnimationFrame(image);
 
 brancherCartes(q => envoyer({ t: 'texte', v: q }));
-function chargerInfos() { infosJarvis().then(cartesEnPlus).catch(() => {}); }
 chargerInfos(); chargerOr(); setInterval(chargerInfos, 5 * 60 * 1000); setInterval(() => { if (!document.hidden) chargerOr(); }, 60 * 1000);
 majMainsLibres(); connecter();
 </script></body></html>
@@ -6452,7 +6535,7 @@ majMainsLibres(); connecter();
 
 # Page « Jarvis dans l'auto » : sur le téléphone (Safari), par Tailscale.
 # Le son de la réponse sort du téléphone (donc dans l'auto par CarPlay ou Bluetooth).
-# Sur le PC, elle s'ouvre aussi dans le tiroir de droite (« ?ecran=… ») : un seul code pour les deux.
+# Sur le PC, elle s'ouvre aussi dans la page d'un onglet (« ?ecran=… ») : un seul code pour les deux.
 PAGE_AUTO = r"""<!doctype html>
 <html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -6504,7 +6587,7 @@ PAGE_AUTO = r"""<!doctype html>
   #cOr .rangee { display:flex; align-items:flex-end; justify-content:space-between; gap:14px; } #cOr canvas { width:42%; height:44px; }
   .hausse { color:var(--vert) !important; } .baisse { color:var(--red) !important; }
 
-  .cadre nav, .cadre #nomOn, .cadre .avisNotif { display:none !important; } .cadre { --nav:0px; } .cadre body { background:transparent; } .cadre .vue { padding-top:20px; } .cadre .entete { padding-right:52px; }
+  html.cadre, .cadre body, body.cadre { background:transparent !important; } .cadre .vue { max-width:700px !important; margin:0; } .cadre nav, .cadre #nomOn, .cadre .avisNotif { display:none !important; } .cadre { --nav:0px; } .cadre body { background:transparent; } .cadre .vue { padding-top:20px; } .cadre .entete { padding-right:52px; }
   /* Page d'un sujet, photos */
   #sujet { background:var(--bg); z-index:30; padding-bottom:calc(var(--nav) + env(safe-area-inset-bottom) + 90px); }
   .sTete { background:var(--bg); box-shadow:none; border-bottom:1px solid var(--line); }
@@ -6857,7 +6940,7 @@ const regles = { bruit: 'normal', pause: '750' };
 const garde = (cle, v) => { try { if (v === undefined) return localStorage.getItem(cle); localStorage.setItem(cle, v); } catch (e) {} return null; };
 for (const k in regles) regles[k] = garde('jarvis-' + k) || regles[k];
 try { conversation = localStorage.getItem('jarvis-auto-conv') !== 'non'; } catch (e) {}
-const ECRAN = new URLSearchParams(location.search).get('ecran');   // ouvert dans le tiroir du PC
+const ECRAN = new URLSearchParams(location.search).get('ecran');   // ouvert dans un onglet du PC
 nomActif = !ECRAN && garde('jarvis-nom') === 'oui';
 const lecteur = new Audio(); lecteur.playsInline = true;
 const SILENCE = 'data:audio/mpeg;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjYwLjE2LjEwMAAAAAAAAAAAAAAA//NwwAAAAAAAAAAAAEluZm8AAAAPAAAABgAAAykAWlpaWlpaWlpaWlpaWlpaWnt7e3t7e3t7e3t7e3t7e3t7nJycnJycnJycnJycnJycnL29vb29vb29vb29vb29vb293t7e3t7e3t7e3t7e3t7e3t7/////////////////////AAAAAExhdmM2MC4zMQAAAAAAAAAAAAAAACQCowAAAAAAAAMpso+sIAAAAAAAAAAAAAAAAAD/80DEAAAAA0gAAAAATEFNRTMuMTAwVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQsRbAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVVUxBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVf/zQMSkAAADSAAAAABVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NCxKMAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMuMTAwVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NAxKQAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVX/80LEowAAA0gAAAAAVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU=';
@@ -8077,6 +8160,7 @@ class SessionMicro:
     def __init__(self, ws):
         self.ws = ws
         self.mains_libres = True
+        self.page = ""        # l'onglet ouvert à l'écran
         self.mode = "veille"  # veille → capture → traitement (→ suivi)
         self.ffmpeg = None
         self.lecteur = None
@@ -8396,6 +8480,11 @@ class SessionMicro:
         self.mode = "traitement"
         reveiller()
         await diffuser({"t": "moi", "texte": question})
+        onglet = onglet_demande(question)
+        if onglet is not None and (onglet or self.page):
+            await self.envoyer({"t": "aller", "v": onglet})   # la caméra plonge dedans (ou recule)
+            await self.apres_reponse()
+            return
         await changer_etat("pense")
         try:
             r = await intention(question)
@@ -8404,7 +8493,7 @@ class SessionMicro:
             elif r is not None:
                 await dire_phrases(phrases(_un_morceau(r)), ecoute)
             else:
-                await dire_phrases(ask_jarvis_stream(conversation_id(), question), ecoute)
+                await dire_phrases(ask_jarvis_stream(conversation_id(), question, contexte_onglet(self.page)), ecoute)
         except Exception as exc:  # noqa: BLE001
             msg = f"L'IA ne répond pas ({exc})."
             await diffuser({"t": "erreur", "texte": msg})
@@ -8434,6 +8523,8 @@ class SessionMicro:
             await self.lancer(self.traiter_texte(str(msg["v"]).strip()[:2000]))
         elif t == "mains_libres":
             self.mains_libres = bool(msg.get("v"))
+        elif t == "page":
+            self.page = str(msg.get("v", "")) if str(msg.get("v", "")) in {*ONGLETS_PC.values()} else ""
         elif t == "flux":
             await self.demarrer_flux()
 
