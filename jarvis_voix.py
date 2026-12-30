@@ -74,8 +74,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2026.12.28.4"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
-NOUVEAUTES = "Page du PC en orbite : clique sur une planète (ou dis « ouvre mon trading ») et la caméra plonge dedans pour en parler."
+VERSION = "2026.12.29.1"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Jarvis s'améliore : il remarque ce qu'il rate, propose une idée dans la nouvelle page Progrès, et ne change rien sans ton oui."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -2185,7 +2185,7 @@ async def gerer_alertes(q: str) -> str | None:
 
 SAUVEGARDES, ETAT_SAUVE = HOME / "sauvegardes", HOME / "sauvegarde.json"
 A_SAUVER = ("assistant.json", "rappels.json", "memoire.json", "listes.json", "trades.json", "lecons.json", "cours_trading.json",
-            "notifications.json", "alertes_or.json", "depenses.json", "habitudes.json")
+            "notifications.json", "alertes_or.json", "depenses.json", "habitudes.json", "progres.json")
 _SECRET = re.compile(r"pass|token|cle|secret|ics|key", re.I)
 
 
@@ -2724,7 +2724,7 @@ ONGLETS_PC = {   # nom dit → onglet de la page du PC
     "trading": "trading", "trades?": "trading", "journal de trading": "trading", "agenda": "agenda", "calendrier": "agenda", "courriels?": "courriels", "e?mails?": "courriels",
     "meteo": "meteo", "rappels?": "rappels", "listes?": "listes", "(?:liste d')?epicerie": "listes", "taches": "listes", "depenses?": "depenses", "argent": "depenses", "budget": "depenses",
     "habitudes?": "habitudes", "nouvelles": "nouvelles", "actualites?": "nouvelles", "lecons?": "lecon", "cours(?: de trading)?": "lecon", "canadiens?": "hockey", "hockey": "hockey",
-    "photos": "photos", "focus": "focus", "concentration": "focus", "traducteur": "traduire", "traduction": "traduire", "papiers?": "papier", "reglages?": "reglages", "parametres": "reglages", "messages": "messages"}
+    "photos": "photos", "focus": "focus", "concentration": "focus", "traducteur": "traduire", "traduction": "traduire", "papiers?": "papier", "reglages?": "reglages", "parametres": "reglages", "messages": "messages", "progres": "progres", "ameliorations": "progres"}
 Q_ONGLET = re.compile(r"^(?:ok |hey )?(?:jarvis\W+)?(?:(?:peux tu|tu peux)\s+)?(?:m')?(?:ouvre|ouvrir|affiche|zoome?(?: sur| dans)?|va (?:sur|dans|a|voir)|amene moi (?:a|dans|sur)|montre(?: moi)?)\s+"
                       r"(?:(?:l'onglet|la page|l'ecran)\s+)?(?:de\s+|des\s+|du\s+)?(?:mon |ma |mes |le |la |les |l')?(?P<quoi>" + "|".join(f"(?:{k})" for k in ONGLETS_PC) + r")(?: svp| stp)?\W*$")
 Q_RECULE = re.compile(r"^(?:ok )?(?:jarvis\W+)?(?:recule|reviens(?: en arriere| a l'accueil)?|retourne? (?:a l'accueil|en arriere)|retour(?: a l'accueil)?|ferme (?:la page|l'onglet|ca)|accueil)\W*$")
@@ -3363,6 +3363,8 @@ def system_prompt(extra: str = "", heure: bool = True) -> str:
         base += (" Tu t'exprimes comme un majordome britannique distingué et posé : "
                  "tu vouvoies l'utilisateur et l'appelles « Monsieur ».")
     base += "\n\n" + perso_prompt()
+    if c := progres()["consignes"]:
+        base += "\n\nSes consignes sur ta façon de répondre (suis-les) :\n" + "\n".join(f"- {x}" for x in c)
     if extra:
         base += "\n\n" + extra
     if heure:
@@ -3688,6 +3690,7 @@ async def ask_jarvis(chat_id: int, question: str) -> str:
     answer = await llm(messages) or "Désolé, je n'ai pas de réponse."
     history[chat_id].append({"role": "user", "content": question})
     history[chat_id].append({"role": "assistant", "content": answer})
+    noter(question, False, answer)
     return answer
 
 
@@ -3781,6 +3784,7 @@ async def ask_jarvis_stream(chat_id: int, question: str, contexte: str = ""):
         yield answer
     history[chat_id].append({"role": "user", "content": question})
     history[chat_id].append({"role": "assistant", "content": answer})
+    noter(question, False, answer)
 
 
 # ---------------------------------------------------------------------------
@@ -4800,7 +4804,7 @@ async def dire_phrases(source, ecoute: float = 0.0) -> str:
 
 NOTIFS, PUSH = HOME / "notifications.json", HOME / "push.json"
 PUSH_HOTES = ("web.push.apple.com", "fcm.googleapis.com", "updates.push.services.mozilla.com")
-TYPES_NOTIFS = {"courriel": "Nouveaux courriels", "resume": "Résumés matin et soir", "meteo": "Alertes météo",
+TYPES_NOTIFS = {"progres": "Ses idées et envois appris", "courriel": "Nouveaux courriels", "resume": "Résumés matin et soir", "meteo": "Alertes météo",
                 "hockey": "Résultats des Canadiens", "cours": "Cours de trading du jour", "conseil": "Conseils de Jarvis", "or": "Gros mouvements de l'or",
                 "habitude": "Rappels de mes habitudes", "argent": "Budgets et plan d'économies"}
 
@@ -5492,7 +5496,273 @@ async def gerer_recap(question: str) -> str | None:
 Q_MAJ = re.compile(_QD + r"(?:mets[- ]toi à jour|mets[- ]toi a jour|fais (?:la|ta|une) mise à jour|installe la mise à jour)" + _QF, re.I)
 
 
+# ---------------------------------------------------------------------------
+# Progrès : Jarvis remarque ce qui va mal, propose une amélioration et attend ton oui.
+# Il ne change jamais son propre code : ce qui demande du code va dans une liste à donner à Claude.
+# Tout reste sur le PC (progres.json).
+# ---------------------------------------------------------------------------
+
+PROGRES = HOME / "progres.json"   # {journal, idees, raccourcis: {phrase: commande}, consignes: [], autos: [{heure, q, dit}]}
+_progres: dict = {"attente": None, "reflexion": False}
+Q_PROGRES = re.compile(r"^(?:(?:est ce que )?(?:tu peux |peux tu )?(?:t )?ameliorer? ?(?:toi)?(?: tout seul)?|ameliore toi|qu est ce que tu (?:pourrais|peux|veux) ameliorer|"
+                       r"(?:as tu|tu as|t as|c est quoi|donne moi|dis moi)?\s*(?:tes |des |une )?idees? d ameliorations?|qu est ce que tu as appris|qu as tu appris)$")
+Q_RACCOURCI = re.compile(r"^(?:quand|lorsque|si) je (?:te )?dis\s*:?\s*[«\"“]?\s*(?P<a>.+?)\s*[»\"”]?\s*,?\s*"
+                         r"(?:(?:[çc]a veut dire|je veux dire|fais comme si je disais|fais)\s*:?\s*(?P<b>.+)|(?P<tu>tu (?!sais|penses|es\b|as\b).+))$", re.I)
+Q_CONSIGNE = re.compile(r"^(?:dor[ée]navant|[àa] partir de maintenant|[àa] l['’]avenir|d[ée]sormais)\W+(?P<c>.{4,200})$", re.I)
+Q_REPRISE = re.compile(r"^(?:non\W+|pas [çc]a\W+)*(?:je voulais dire|je veux dire|ce que je voulais dire c['’]est|j['’]ai dit)\s*:?\s*(?P<b>.+)$", re.I)
+Q_TROP_LONG = re.compile(r"\btrop long(?:ue)?s?\b|\b(?:reponds|parle|sois)\b.*\bplus (?:court|bref|vite)\b|\btu parles trop\b")
+ECHEC_IA = re.compile(r"\bje ne (?:peux|suis) pas (?:capable |en mesure )?(?:de |encore |directement )?\w+|\bje n ai pas (?:acces|la capacite|la possibilite|cette fonction)|"
+                      r"\bje ne sais pas (?:comment )?faire|\bpas (?:capable|en mesure) de\b|\bdesole je n ai pas de reponse")
+AUTO_SUJET = re.compile(r"\b(?:meteo|temps fait|neige|dehors|or|agenda|rendez vous|courriels?|nouvelles|canadiens?|hockey|depense\w*|habitudes|rappels)\b")
+A_RISQUE = re.compile(r"\d|\b(?:ajoute|annule|deplace|envoie|ecris|reponds|repondre|efface|supprime|oublie|paye?|achete|vends?|rappelle|retiens|souviens|ferme|eteins|redemarre|note|cree|"
+                      r"vendu|change|installe|mets toi|confirme)\b")
+
+
+def _simple(t: str) -> str:
+    """Pour comparer deux phrases : sans accents, ponctuation, « Jarvis » ni politesse."""
+    t = re.sub(r"[^\w]+", " ", _sans_accents(t).replace("œ", "oe"))
+    return re.sub(r"\s+", " ", re.sub(r"\b(?:jarvis|stp|svp|s il te plait|s il vous plait)\b", " ", t)).strip()
+
+
+def progres() -> dict:
+    return {"journal": [], "idees": [], "raccourcis": {}, "consignes": [], "autos": [], **_load(PROGRES, {})}
+
+
+def raccourci(question: str) -> str:
+    """« mets de l'ambiance » → « mets ma musique », si tu l'as approuvé."""
+    return progres()["raccourcis"].get(_simple(question), question)
+
+
+def proposer(d: dict, genre: str, cle: str, titre: str, detail: str, **plus) -> bool:
+    """Ajoute une idée. Une idée déjà vue (acceptée ou refusée) ne revient jamais."""
+    cle = f"{genre}:{_simple(cle)}"
+    if any(i["cle"] == cle for i in d["idees"]) or sum(i["etat"] == "attente" for i in d["idees"]) >= 12:
+        return False
+    d["idees"].append({"id": max((i["id"] for i in d["idees"]), default=0) + 1, "cle": cle, "genre": genre, "titre": titre, "detail": detail,
+                       "etat": "attente", "t": time.time(), **plus})
+    return True
+
+
+def noter(question: str, commande: bool, reponse: str = "") -> None:
+    """Garde une trace de la demande (30 jours, sur le PC seulement) et cherche tout de suite quoi améliorer."""
+    try:
+        q, now = question.strip()[:200], time.time()
+        if not _simple(q) or OUI.match(q) or NON.match(q) or MOTS_STOP.match(q) or ECRIRE.match(q) or REPONDRE.match(q):
+            return
+        d, rate = progres(), not commande and bool(ECHEC_IA.search(_simple(reponse)))
+        avant = d["journal"][-1] if d["journal"] else None
+        d["journal"] = [e for e in d["journal"] if now - e["t"] < 30 * 86400][-600:] + [{"t": now, "q": q, "ok": commande, **({"rate": True} if rate else {})}]
+        if commande and avant and not avant["ok"] and now - avant["t"] < 90:
+            reformulee(d, avant["q"], q)
+        if commande:
+            routine_reperee(d, q)
+        if rate:
+            proposer(d, "code", q, f"Apprendre à faire : « {q} »", "Tu me l'as demandé et je n'ai pas su le faire.", demande=q)
+        if Q_TROP_LONG.search(_simple(q)) and sum(bool(Q_TROP_LONG.search(_simple(e["q"]))) for e in d["journal"] if now - e["t"] < 14 * 86400) >= 2:
+            proposer(d, "consigne", "court", "Répondre plus court", "Tu m'as dit plus d'une fois que je parle trop.", consigne="Réponds en une seule phrase courte, sauf s'il demande des détails.")
+        _save(PROGRES, d)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Progrès : {exc}", flush=True)
+
+
+def reformulee(d: dict, a: str, b: str, sure: bool = False) -> None:
+    """Il a dit A, ça n'a pas marché, puis B a marché : A pourrait vouloir dire B."""
+    import difflib
+
+    x, y = _simple(a), _simple(b)
+    commun = {m for m in x.split() if len(m) > 3} & {m for m in y.split() if len(m) > 3}
+    if x == y or not 1 <= len(x.split()) <= 8 or len(y.split()) > 10 or A_RISQUE.search(y) or A_RISQUE.search(x):
+        return
+    if sure or (commun and difflib.SequenceMatcher(None, x, y).ratio() >= 0.5):
+        proposer(d, "raccourci", x, f"Comprendre « {a} »", f"Quand tu dis ça, je ferais comme si tu disais « {b} ».", de=x, vers=b)
+
+
+def routine_reperee(d: dict, q: str) -> None:
+    """La même question, 4 jours sur 14, vers la même heure : proposer de l'envoyer tout seul."""
+    x = _simple(q)
+    if not AUTO_SUJET.search(x) or A_RISQUE.search(x) or Q_RECAP.search(x):
+        return
+    jours = {}
+    for e in d["journal"]:
+        if _simple(e["q"]) == x and time.time() - e["t"] < 14 * 86400:
+            h = datetime.fromtimestamp(e["t"])
+            jours.setdefault(h.date(), h.hour * 60 + h.minute)
+    if len(jours) < 4:
+        return
+    m = sorted(jours.values())[len(jours) // 2]
+    if sum(abs(v - m) <= 45 for v in jours.values()) >= 4:
+        m -= m % 5
+        proposer(d, "auto", x, f"T'envoyer ça tout seul à {m // 60} h{f' {m % 60:02d}' if m % 60 else ''}",
+                 f"Tu me demandes « {q} » presque tous les jours vers cette heure-là.", heure=f"{m // 60:02d}:{m % 60:02d}", q=q)
+
+
+def decider(ident: int, oui: bool) -> str:
+    d = progres()
+    i = next((i for i in d["idees"] if i["id"] == ident and i["etat"] == "attente"), None)
+    if not i:
+        return "Cette idée n'est plus là."
+    i["etat"] = "oui" if oui else "non"
+    dit = "C'est bon, je laisse faire. Je ne te le redemanderai pas."
+    if oui and i["genre"] == "raccourci":
+        d["raccourcis"][i["de"]] = i["vers"]
+        dit = "C'est appris."
+    elif oui and i["genre"] == "consigne":
+        d["consignes"] = [c for c in d["consignes"] if c != i["consigne"]] + [i["consigne"]]
+        dit = "C'est noté, je fais ça à partir de maintenant."
+    elif oui and i["genre"] == "auto":
+        d["autos"].append({"heure": i["heure"], "q": i["q"], "dit": date.today().isoformat()})
+        dit = "Parfait, je te l'enverrai à partir de demain."
+    elif oui:
+        dit = "D'accord. Ça demande du nouveau code : je l'ai mis dans ta liste pour Claude."
+    _save(PROGRES, d)
+    return dit
+
+
+def oublier_progres(genre: str, cle: str) -> None:
+    d = progres()
+    if genre == "raccourci":
+        d["raccourcis"].pop(cle, None)
+    elif genre == "consigne":
+        d["consignes"] = [c for c in d["consignes"] if c != cle]
+    elif genre == "auto":
+        d["autos"] = [a for a in d["autos"] if a["q"] != cle]
+    elif genre == "code":
+        d["idees"] = [{**i, "etat": "fait"} if i["genre"] == "code" and str(i["id"]) == cle else i for i in d["idees"]]
+    elif genre == "journal":
+        d["journal"] = []
+    _save(PROGRES, d)
+
+
+def voir_progres() -> dict:
+    d, sem = progres(), time.time() - 7 * 86400
+    j = [e for e in d["journal"] if e["t"] > sem]
+    return {"idees": [{k: i[k] for k in ("id", "genre", "titre", "detail")} for i in reversed(d["idees"]) if i["etat"] == "attente"],
+            "appris": [{"genre": "raccourci", "cle": a, "titre": f"« {a} »", "detail": f"veut dire « {b} »"} for a, b in d["raccourcis"].items()]
+            + [{"genre": "consigne", "cle": c, "titre": c, "detail": "Consigne"} for c in d["consignes"]]
+            + [{"genre": "auto", "cle": a["q"], "titre": f"« {a['q']} »", "detail": f"Envoyé chaque jour à {int(a['heure'][:2])} h{'' if a['heure'][3:] == '00' else ' ' + a['heure'][3:]}"} for a in d["autos"]],
+            "code": [{"genre": "code", "cle": str(i["id"]), "titre": i["titre"], "detail": i["detail"]} for i in d["idees"] if i["genre"] == "code" and i["etat"] == "oui"],
+            "demandes": len(j), "rates": sum(bool(e.get("rate")) for e in j), "journal": len(d["journal"]), "reflexion": _progres["reflexion"]}
+
+
+async def reflechir() -> int:
+    """Demande à l'IA du PC ce qui aiderait le plus, d'après les demandes récentes. Retourne le nombre de nouvelles idées."""
+    if ia_en_pause() or _progres["reflexion"]:
+        return 0
+    d = progres()
+    if len(d["journal"]) < 5:
+        return 0
+    _progres["reflexion"] = True
+    try:
+        lignes = "\n".join(f"- {'[raté] ' if e.get('rate') else ''}{e['q']}" for e in d["journal"][-60:])
+        deja = "; ".join(i["titre"] for i in d["idees"][-30:]) or "aucune"
+        brut = await llm([{"role": "system", "content": "Tu aides à améliorer Jarvis, un assistant vocal personnel. Tu réponds seulement en JSON."},
+                          {"role": "user", "content": f"Voici les dernières demandes de l'utilisateur :\n{lignes}\n\nIdées déjà vues, à ne pas répéter : {deja}\n\n"
+                           "Propose au plus 2 améliorations concrètes, appuyées sur des demandes précises de cette liste. S'il n'y a rien d'utile, réponds []. "
+                           "genre « consigne » : une façon de répondre, écrite comme un ordre à Jarvis. genre « code » : une nouvelle capacité à programmer. "
+                           'Format exact : [{"genre": "consigne", "titre": "8 mots au plus", "raison": "une phrase, en le tutoyant", "consigne": "l\'ordre, ou vide"}]'}])
+        m = re.search(r"\[.*\]", brut, re.S)
+        idees = json.loads(m.group(0)) if m else []
+        d, n = progres(), 0
+        for i in idees[:2] if isinstance(idees, list) else []:
+            if not isinstance(i, dict) or i.get("genre") not in ("consigne", "code"):
+                continue
+            titre, raison, c = (str(i.get(k) or "").strip()[:160] for k in ("titre", "raison", "consigne"))
+            if len(titre) < 5 or not raison or (i["genre"] == "consigne" and len(c) < 8):
+                continue
+            # Pour une consigne, on montre toujours l'ordre exact : c'est lui qu'on approuve.
+            n += proposer(d, i["genre"], titre, titre, raison + (f" Consigne : « {c} »" if i["genre"] == "consigne" else ""), **({"consigne": c} if i["genre"] == "consigne" else {}))
+        _save(PROGRES, d)
+        return n
+    except (json.JSONDecodeError, httpx.HTTPError, TypeError) as exc:
+        print(f"Réflexion : {exc}", flush=True)
+        return 0
+    finally:
+        _progres["reflexion"] = False
+
+
+def prochaine_idee(debut: str = "") -> str:
+    l = voir_progres()["idees"]
+    if not l:
+        _progres["attente"] = None
+        return (debut + " Je n'ai pas d'autre idée pour l'instant.") if debut else "Je n'ai pas d'idée pour l'instant. Plus tu me parles, plus j'en trouve."
+    _progres["attente"] = (l[0]["id"], time.time() + 120)
+    return f"{debut or ('J’ai une idée.' if len(l) == 1 else f'J’ai {len(l)} idées.')} {l[0]['titre']}. {l[0]['detail']} Je le fais, oui ou non ?"
+
+
+async def gerer_progres(question: str) -> str | None:
+    q, att = question.strip().rstrip(" .!?"), _progres["attente"]
+    _progres["attente"] = None
+    if att and time.time() < att[1]:
+        if NON.match(q):
+            return prochaine_idee(decider(att[0], False))
+        if OUI.match(q):
+            return prochaine_idee(decider(att[0], True))
+    if Q_PROGRES.match(_simple(q)):
+        if not voir_progres()["idees"]:
+            await reflechir()
+        return prochaine_idee()
+    m = Q_CONSIGNE.match(q)
+    reste = m.group("c") if m else q
+    if r := Q_RACCOURCI.match(reste):
+        a = _simple(r.group("a"))
+        b = r.group("b") or re.sub(r"^(\w+e)s\b", r"\1", r.group("tu")[3:].strip())   # « tu ouvres Spotify » → « ouvre Spotify »
+        b = b.strip(" .!?«»\"“”")
+        if a and b and a != _simple(b):
+            d = progres()
+            d["raccourcis"][a] = b
+            _save(PROGRES, d)
+            return f"C'est appris : quand tu dis « {r.group('a').strip()} », je fais « {b} »."
+    if m and not MOTS_RAPPEL.search(q):
+        d = progres()
+        d["consignes"] = ([c for c in d["consignes"] if c != reste] + [reste])[-20:]
+        _save(PROGRES, d)
+        return "C'est noté, je fais ça à partir de maintenant."
+    return None
+
+
+async def suivre_progres(app) -> None:
+    """Chaque minute : les envois approuvés, et une fois par semaine au plus, « j'ai des idées pour m'améliorer »."""
+    d, now, auj = progres(), datetime.now(), date.today().isoformat()
+    for a in d["autos"]:
+        h, m = map(int, a["heure"].split(":"))
+        if a.get("dit") != auj and 0 <= now.hour * 60 + now.minute - (h * 60 + m) <= 30:
+            f = progres()
+            for x in f["autos"]:
+                if x["q"] == a["q"]:
+                    x["dit"] = auj
+            _save(PROGRES, f)
+            r = await commandes(a["q"]) or await llm(await _messages_pour(conversation_id(), a["q"]))
+            await annoncer(app.bot, r, "progres", "Comme d'habitude")
+    if 17 <= now.hour < 21 and time.time() - d.get("avis", 0) > 7 * 86400 and not _jeu["actif"]:
+        if time.time() - d.get("pense", 0) > 7 * 86400:
+            f = progres()
+            f["pense"] = time.time()
+            _save(PROGRES, f)
+            await reflechir()
+        f = progres()
+        n = sum(i["etat"] == "attente" and i["t"] > d.get("avis", 0) for i in f["idees"])
+        if n:
+            f["avis"] = time.time()
+            _save(PROGRES, f)
+            await annoncer(app.bot, f"J'ai {n} idée{'s' if n > 1 else ''} pour m'améliorer. Va voir dans Progrès et dis-moi oui ou non.", "progres", "Je peux m'améliorer", "progres")
+
+
 async def intention(question: str) -> str | None:
+    """Les commandes directes, avec ce que Jarvis a appris. None sinon → l'IA répond."""
+    question = raccourci(question)
+    if m := Q_REPRISE.match(question.strip()):
+        question, d = m.group("b"), progres()
+        if d["journal"] and time.time() - d["journal"][-1]["t"] < 90:
+            reformulee(d, d["journal"][-1]["q"], question, sure=True)
+            _save(PROGRES, d)
+    if (r := await gerer_progres(question)) is not None:
+        return r
+    if (r := await commandes(question)) is not None:
+        noter(question, True, r)
+    return r
+
+
+async def commandes(question: str) -> str | None:
     """Les commandes directes (stop, courriels, PC, trajets, rappels, mémoire, listes). None sinon → l'IA répond."""
     if MOTS_STOP.match(question):
         stop_pc_voice()
@@ -6104,6 +6374,11 @@ async def watcher(app) -> None:
         except Exception as exc:  # noqa: BLE001
             print(f"Habitudes : {exc}", flush=True)
 
+        try:  # ce qu'il a appris à faire tout seul, et ses idées
+            await suivre_progres(app)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Progrès : {exc}", flush=True)
+
         try:  # alertes de prix demandées (vérifiées chaque minute)
             if _load(ALERTES_OR, []):
                 d = await asyncio.to_thread(prix_or)
@@ -6275,7 +6550,7 @@ PAGE = r"""<!doctype html>
 <header>
   <div><h1 id="salut">Bonjour</h1><div id="date"></div></div>
   <div class="droiteHaut"><select class="pilule" id="choixMicro" aria-label="Micro à utiliser" hidden></select><div class="etatPc" id="sous" role="status">En ligne</div>
-    <button class="rondBouton" data-aller="messages" aria-label="Messages de Jarvis"><i data-i="cloche"></i></button><b id="heure">--:--</b></div>
+    <button class="rondBouton" data-aller="progres" title="Progrès" aria-label="Progrès de Jarvis"><i data-i="progres"></i></button><button class="rondBouton" data-aller="messages" aria-label="Messages de Jarvis"><i data-i="cloche"></i></button><b id="heure">--:--</b></div>
 </header>
 <button id="reacteur" aria-label="Parler à Jarvis (ou le faire taire s'il parle)"><canvas id="onde" aria-hidden="true"></canvas>
 <svg viewBox="0 0 400 400" aria-hidden="true">
@@ -6408,6 +6683,7 @@ const ONGLETS = {
   traduire:{ n:'Traduire', i:'langue', ecran:1, dit:'Le traducteur est prêt.', idees:[] },
   papier:{ n:'Papier', i:'papier', ecran:1, dit:'Montre-moi un papier, je te le lis.', idees:[] },
   reglages:{ n:'Réglages', i:'regler', ecran:1, dit:'Voilà mes réglages.', idees:['Mets-toi à jour'] },
+  progres:{ n:'Progrès', i:'progres', ecran:1, dit:'Voilà ce que j\'ai appris, et mes idées. Rien ne change sans ton oui.', idees:['Tes idées d\'amélioration'] },
   messages:{ n:'Messages', i:'cloche', ecran:1, dit:'Voilà ce que je t\'ai envoyé.', idees:[] } };
 const DEDANS = ['trading', 'agenda', 'courriels', 'meteo', 'rappels', 'listes'], DEHORS = ['depenses', 'habitudes', 'nouvelles', 'lecon', 'hockey', 'photos'], planetes = {};
 [...DEDANS, ...DEHORS].forEach((k, n) => { const b = document.createElement('button'); b.className = 'planete'; b.innerHTML = `<i>${dessin(ICONES[ONGLETS[k].i])}</i><b>${ONGLETS[k].n}</b><small></small>`; b.onclick = () => aller(k); $('cam').appendChild(b); planetes[k] = b;
@@ -6548,6 +6824,7 @@ PAGE_AUTO = r"""<!doctype html>
 <meta name="theme-color" content="#03070f">
 <title>Jarvis</title>
 <style>
+  .gX { flex:none; width:44px; height:44px; border:0; border-radius:50%; background:none; color:var(--muted); font-size:16px; }
   :root { --bg:#060b12; --text:#e6f3f9; --muted:#93acba; --cyan:#4fd6ff; --amber:#ffb547; --red:#ff7b7b; --vert:#4fe0a0;
           --white:#ffffff; --panel:#0f1a26; --panel2:#162433; --line:#1d2f40; --nav:84px; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -6686,6 +6963,7 @@ PAGE_AUTO = r"""<!doctype html>
     <button class="dyn" data-vue="lecon"><i data-i="livre"></i>Leçon</button>
     <button class="dyn" data-vue="depenses"><i data-i="argent"></i>Dépenses</button>
     <button class="dyn" data-vue="habitudes"><i data-i="coche"></i>Habitudes</button>
+    <button class="dyn" data-vue="progres"><i data-i="progres"></i>Progrès</button>
     <button class="dyn" data-vue="focus"><i data-i="cible"></i>Focus</button>
     <button class="dyn" id="bEcran"><i data-i="oeil"></i>Mon écran</button>
   </div>
@@ -6783,6 +7061,17 @@ PAGE_AUTO = r"""<!doctype html>
   <h2>Nouvelle habitude</h2>
   <div class="bloc texte"><form id="hForm"><div class="champs" style="grid-template-columns:2fr 1fr"><label>Habitude<input id="hNom" autocomplete="off" maxlength="60" placeholder="M'entraîner"></label><label>Rappel<input id="hHeure" type="time"></label></div>
     <div class="joursH" id="hJours" role="group" aria-label="Jours"></div><button class="grandBouton">Ajouter</button></form></div>
+</main>
+
+<main id="vProgres" class="vue" hidden>
+  <div class="entete"><div><h1>Progrès</h1><div class="sous" id="gSous"></div></div></div>
+  <div id="gIdees"></div>
+  <button class="grandBouton second dyn" id="gChercher">Chercher des idées maintenant</button>
+  <div id="gApprisBloc"><h2>Ce qu'il a appris</h2><div class="bloc" id="gAppris"></div></div>
+  <div id="gCodeBloc"><h2>À faire programmer</h2><div class="bloc" id="gCode"></div><button class="grandBouton second dyn" id="gCopier">Copier la liste pour Claude</button></div>
+  <h2>Lui apprendre quelque chose</h2>
+  <div class="bloc"><div class="rang"><span>« Quand je dis bonne nuit, ça veut dire éteins l'écran »<small>Un raccourci à vous</small></span></div><div class="rang"><span>« Dorénavant, réponds sans blagues »<small>Une façon de répondre</small></span></div><div class="rang"><span>« Je voulais dire… »<small>Juste après qu'il a mal compris</small></span></div></div>
+  <div class="bloc"><button class="rang" id="gEffacer"><span>Effacer l'historique de mes demandes<small id="gNb"></small></span></button></div>
 </main>
 
 <main id="vFocus" class="vue" hidden>
@@ -6923,7 +7212,7 @@ PAGE_AUTO = r"""<!doctype html>
 <div id="toast" role="status"></div>
 </div>
 <script>
-const ICONES = { argent:'M12 4v16M16 7.500C15 6 9 5.500 9 9s7 2 7 6-6 3.500-8 1.500', coche:'M4 5h16v14H4zM8 12l3 3 5-6', cible:'M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', oeil:'M3 12s3.500-6 9-6 9 6 9 6-3.500 6-9 6-9-6-9-6zM12 14.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z', cloche:'M6 17V11a6 6 0 0 1 12 0v6l1.500 2h-15zM10 21h4', courbe:'M4 19h16M5 15l4-5 4 3 6-8M15 5h4v4', papier:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6', lieu:'M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z', langue:'M4 6h9M8.5 4v2M11 6c-1 4-3.500 6-6.500 7.500M6 9c1 2 3 3.500 5 4.500M12.500 20l4-9 4 9M14 17h5', livre:'M12 6c-2-1.500-5-2-8-2v14c3 0 6 .5 8 2 2-1.500 5-2 8-2V4c-3 0-6 .5-8 2zM12 6v14', accueil:'M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z', bulle:'M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z',
+const ICONES = { progres:'M12 3v4M12 17v4M3 12h4M17 12h4M12 8.500l1.200 2.300 2.300 1.200-2.300 1.200L12 15.500l-1.200-2.300L8.500 12l2.300-1.200z', argent:'M12 4v16M16 7.500C15 6 9 5.500 9 9s7 2 7 6-6 3.500-8 1.500', coche:'M4 5h16v14H4zM8 12l3 3 5-6', cible:'M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', oeil:'M3 12s3.500-6 9-6 9 6 9 6-3.500 6-9 6-9-6-9-6zM12 14.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z', cloche:'M6 17V11a6 6 0 0 1 12 0v6l1.500 2h-15zM10 21h4', courbe:'M4 19h16M5 15l4-5 4 3 6-8M15 5h4v4', papier:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6', lieu:'M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z', langue:'M4 6h9M8.5 4v2M11 6c-1 4-3.500 6-6.500 7.500M6 9c1 2 3 3.500 5 4.500M12.500 20l4-9 4 9M14 17h5', livre:'M12 6c-2-1.500-5-2-8-2v14c3 0 6 .5 8 2 2-1.500 5-2 8-2V4c-3 0-6 .5-8 2zM12 6v14', accueil:'M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z', bulle:'M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z',
   photo:'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM3 16l5-5 5 5 3-3 5 5M16 9h.01', regler:'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
   micro:'M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4', auto:'M5 11l2-5h10l2 5M4 11h16v6H4zM6 17v2M18 17v2M7.5 14h.01M16.5 14h.01', pc:'M4 5h16v11H4zM9 20h6M12 16v4',
   recap:'M7 4h10v16H7zM10 8h4M10 12h4M10 16h2', stop:'M7 7h10v10H7z', croix:'M6 6l12 12M18 6L6 18', cadenas:'M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3', note:'M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z',
@@ -7057,7 +7346,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) setT
 /* ---------- Menu ---------- */
 // La page d'un sujet doit s'ouvrir depuis n'importe quel onglet, pas seulement l'accueil.
 ['balayage', 'sujet', 'visionneuse'].forEach(i => $('appli').appendChild($(i)));
-const vues = { accueil:'vAccueil', discussion:'vDiscussion', listes:'vListes', pc:'vPc', reglages:'vReglages', trading:'vTrading', papier:'vPapier', char:'vChar', traduire:'vTraduire', lecon:'vLecon', messages:'vMessages', depenses:'vDepenses', habitudes:'vHabitudes', focus:'vFocus', plan:'vPlan' };
+const vues = { accueil:'vAccueil', discussion:'vDiscussion', listes:'vListes', pc:'vPc', reglages:'vReglages', trading:'vTrading', papier:'vPapier', char:'vChar', traduire:'vTraduire', lecon:'vLecon', messages:'vMessages', depenses:'vDepenses', habitudes:'vHabitudes', progres:'vProgres', focus:'vFocus', plan:'vPlan' };
 const ouvertures = {};   // ce qu'il faut charger en ouvrant une vue
 function montrer(v) {
   if (v === 'photos') { if (!sujetOuvert || sujetOuvert !== 'photos') { ouvrirSujet({ id: '', titre: 'Photos' }); sujetOuvert = 'photos'; } }
@@ -7386,6 +7675,20 @@ function dessinerHab(d) { if (d.erreur) toast(d.erreur); const l = d.habitudes, 
     r.querySelector('.rond').onclick = () => agirHab({ action:'cocher', id:h.id, oui:!h.fait }); let pret = 0; r.querySelector('.sup').onclick = () => { if (Date.now() - pret > 4000) { pret = Date.now(); toast('Touchez encore pour supprimer cette habitude'); return; } agirHab({ action:'supprimer', id:h.id }); }; z.appendChild(r); }); }
 async function agirHab(b) { try { const d = await poster('/habitudes', b); dessinerHab(d); return !d.erreur; } catch (e) { toast('Le PC ne répond pas'); return false; } }
 $('hForm').onsubmit = async e => { e.preventDefault(); const j = [...document.querySelectorAll('#hJours [aria-pressed=true]')].map(b => Number(b.dataset.j)); if (!j.length) { toast('Choisissez au moins un jour'); return; } if (await agirHab({ action:'ajouter', nom:$('hNom').value, heure:$('hHeure').value, jours:j })) { $('hNom').value = $('hHeure').value = ''; document.activeElement.blur(); } };
+
+/* ---------- Progrès ---------- */
+let gDonnees = null;
+ouvertures.progres = async () => { try { dessinerProgres(await lire('/progres')); } catch (e) { toast('Le PC ne répond pas'); } };
+function dessinerProgres(d) { if (d.erreur || d.dit) toast(d.erreur || d.dit); gDonnees = d; const n = d.idees.length; $('gSous').textContent = n ? `${n} idée${n > 1 ? 's' : ''} à approuver` : d.demandes ? `${d.demandes} demande${d.demandes > 1 ? 's' : ''} cette semaine, ${d.rates} qu'il n'a pas su faire` : 'Il apprend en vous parlant';
+  $('gIdees').innerHTML = d.idees.map(i => `<div class="bloc texte"><b style="font-size:17px">${esc(i.titre)}</b><p style="margin:4px 0 14px;color:var(--muted)">${esc(i.detail)}${i.genre === 'code' ? ' Demande du nouveau code.' : ''}</p><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><button class="grandBouton second dyn" style="margin:0" data-id="${i.id}">Non</button><button class="grandBouton dyn" style="margin:0" data-id="${i.id}" data-oui="1">Oui</button></div></div>`).join('') || '<div class="bloc texte"><p style="margin:0">Aucune idée en attente. Quand il en trouve une, elle arrive ici et rien ne change sans votre oui.</p></div>';
+  const rangs = l => l.map(x => `<div class="rang"><span>${esc(x.titre)}<small>${esc(x.detail)}</small></span><button class="gX" data-g="${x.genre}" data-c="${esc(x.cle).replace(/"/g, '&quot;')}" aria-label="Enlever">✕</button></div>`).join('');
+  $('gApprisBloc').hidden = !d.appris.length; $('gAppris').innerHTML = rangs(d.appris); $('gCodeBloc').hidden = !d.code.length; $('gCode').innerHTML = rangs(d.code); $('gNb').textContent = d.journal ? `${d.journal} demande${d.journal > 1 ? 's' : ''}, gardées 30 jours sur votre PC seulement` : 'Rien de gardé'; }
+async function agirProgres(b) { try { dessinerProgres(await poster('/progres', b)); } catch (e) { toast('Le PC ne répond pas'); } }
+$('gIdees').onclick = e => { const b = e.target.closest('[data-id]'); if (b) { b.disabled = true; agirProgres({ action:'decider', id:Number(b.dataset.id), oui:!!b.dataset.oui }); } };
+['gAppris', 'gCode'].forEach(z => { let pret = null; $(z).onclick = e => { const b = e.target.closest('[data-g]'); if (!b) return; if (pret !== b) { pret = b; toast('Touchez encore pour l\'enlever'); return; } agirProgres({ action:'oublier', genre:b.dataset.g, cle:b.dataset.c }); }; });
+$('gChercher').onclick = async () => { const b = $('gChercher'); b.disabled = true; b.textContent = 'Il réfléchit…'; await agirProgres({ action:'reflechir' }); b.disabled = false; b.textContent = 'Chercher des idées maintenant'; };
+$('gCopier').onclick = async () => { const t = 'Voici ce que j\'aimerais ajouter à mon Jarvis :\n' + gDonnees.code.map(x => '- ' + x.titre).join('\n'); try { await navigator.clipboard.writeText(t); toast('Copié. Collez-le dans votre conversation avec Claude'); } catch (e) { prompt('Copiez cette liste :', t); } };
+let gPret = 0; $('gEffacer').onclick = () => { if (Date.now() - gPret > 4000) { gPret = Date.now(); toast('Touchez encore pour tout effacer'); return; } gPret = 0; agirProgres({ action:'oublier', genre:'journal' }); };
 
 /* ---------- Concentration ---------- */
 let foc = { phase:'', reste:0, minutes:45, faits:0 }, focRecu = 0, focMin = 45, tFoc = null;
@@ -8480,8 +8783,10 @@ class SessionMicro:
         self.mode = "traitement"
         reveiller()
         await diffuser({"t": "moi", "texte": question})
+        question = raccourci(question)
         onglet = onglet_demande(question)
         if onglet is not None and (onglet or self.page):
+            noter(question, True)
             await self.envoyer({"t": "aller", "v": onglet})   # la caméra plonge dedans (ou recule)
             await self.apres_reponse()
             return
@@ -9536,7 +9841,7 @@ def build_web_app():
     from aiohttp import web
 
     allowed_hosts = {f"localhost:{WEB_PORT}", f"127.0.0.1:{WEB_PORT}", f"[::1]:{WEB_PORT}"}
-    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire", "/notifs", "/icone.png", "/sw.js", "/manifest.webmanifest", "/mavoix", "/ecoute", "/monnom", "/alertes", "/sauvegarde", "/depenses", "/habitudes", "/concentration", "/personnalite", "/argent-lien", "/plan", "/oreille"}
+    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire", "/notifs", "/icone.png", "/sw.js", "/manifest.webmanifest", "/mavoix", "/ecoute", "/monnom", "/alertes", "/sauvegarde", "/depenses", "/habitudes", "/progres", "/concentration", "/personnalite", "/argent-lien", "/plan", "/oreille"}
 
     @web.middleware
     async def securite(request, handler):
@@ -9640,6 +9945,7 @@ def build_web_app():
         demande = None
         if vocal and question:
             question, demande = confirmer_phrase(question)
+        question = raccourci(question) if question else question
         if sujet := sujet_photos(question):
             await envoyer({"t": "photos", "q": sujet})
         if ecran := ecran_telephone(question):
@@ -10073,6 +10379,22 @@ def build_web_app():
                 r = {"erreur": "Écris le nom de l'habitude." if "vide" in str(exc) else str(exc)[:80]}
         return web.json_response({"habitudes": voir_habitudes(), **r})
 
+    async def page_progres(request):
+        r = {}
+        if request.method == "POST":
+            b = await request.json()
+            try:
+                if b.get("action") == "decider":
+                    r = {"dit": decider(int(b["id"]), bool(b.get("oui")))}
+                elif b.get("action") == "oublier":
+                    oublier_progres(str(b["genre"]), str(b.get("cle") or ""))
+                elif b.get("action") == "reflechir":
+                    n = await reflechir()
+                    r = {"dit": f"{n} nouvelle{'s' if n > 1 else ''} idée{'s' if n > 1 else ''}" if n else "Rien de nouveau pour l'instant"}
+            except (KeyError, ValueError, TypeError):
+                r = {"erreur": "Demande incomplète"}
+        return web.json_response({**voir_progres(), **r})
+
     async def concentration(request):
         r = {}
         if request.method == "POST":
@@ -10411,7 +10733,7 @@ def build_web_app():
                     web.get("/notifs", notifs), web.post("/notifs", notifs), web.get("/icone.png", fichier_appli), web.get("/sw.js", fichier_appli),
                     web.get("/manifest.webmanifest", fichier_appli), web.get("/mavoix", ma_voix), web.post("/mavoix", ma_voix), web.post("/papier", papier), web.post("/agenda", agenda_ajout), web.post("/traduire", traduction), web.get("/ws", ws_handler), web.get("/ecoute", ecoute_telephone), web.get("/monnom", mon_nom), web.post("/monnom", mon_nom),
                     web.get("/alertes", alertes), web.post("/alertes", alertes), web.get("/sauvegarde", sauvegarde), web.post("/sauvegarde", sauvegarde), web.post("/argent", argent), web.get("/plan", plan), web.post("/plan", plan), web.get("/argent-lien", argent_lien), web.post("/argent-lien", argent_lien),
-                    *[f(u, h) for u, h in (("/oreille", oreille), ("/depenses", depenses), ("/habitudes", habitudes), ("/concentration", concentration), ("/personnalite", personnalite)) for f in (web.get, web.post)]])
+                    *[f(u, h) for u, h in (("/oreille", oreille), ("/depenses", depenses), ("/habitudes", habitudes), ("/progres", page_progres), ("/concentration", concentration), ("/personnalite", personnalite)) for f in (web.get, web.post)]])
     return app
 
 
