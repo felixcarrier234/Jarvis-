@@ -74,8 +74,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2026.12.29.1"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
-NOUVEAUTES = "Jarvis s'améliore : il remarque ce qu'il rate, propose une idée dans la nouvelle page Progrès, et ne change rien sans ton oui."
+VERSION = "2026.12.29.2"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Jarvis code ses propres fonctions. Le Prof, une deuxième IA, les teste, les corrige et lui apprend ses erreurs. Rien ne s'installe sans ton oui."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -5498,7 +5498,7 @@ Q_MAJ = re.compile(_QD + r"(?:mets[- ]toi à jour|mets[- ]toi a jour|fais (?:la|
 
 # ---------------------------------------------------------------------------
 # Progrès : Jarvis remarque ce qui va mal, propose une amélioration et attend ton oui.
-# Il ne change jamais son propre code : ce qui demande du code va dans une liste à donner à Claude.
+# Ce qui demande du code passe par le Prof (plus bas) ; ce qui le dépasse va dans une liste à donner à Claude.
 # Tout reste sur le PC (progres.json).
 # ---------------------------------------------------------------------------
 
@@ -5525,7 +5525,7 @@ def _simple(t: str) -> str:
 
 
 def progres() -> dict:
-    return {"journal": [], "idees": [], "raccourcis": {}, "consignes": [], "autos": [], **_load(PROGRES, {})}
+    return {"journal": [], "idees": [], "raccourcis": {}, "consignes": [], "autos": [], "lecons": [], "capacites": [], **_load(PROGRES, {})}
 
 
 def raccourci(question: str) -> str:
@@ -5612,9 +5612,18 @@ def decider(ident: int, oui: bool) -> str:
     elif oui and i["genre"] == "auto":
         d["autos"].append({"heure": i["heure"], "q": i["q"], "dit": date.today().isoformat()})
         dit = "Parfait, je te l'enverrai à partir de demain."
+    elif oui and i["genre"] == "capacite":
+        d["capacites"] = [c for c in d["capacites"] if c["id"] != i.get("remplace")] + [
+            {"id": i["id"], "titre": i["titre"], "code": i["code"], "mots": mots_du_code(i["code"]), "phrases": i["phrases"], "demande": i["demande"], "actif": True, "pannes": 0}]
+        for x in d["idees"]:
+            if x["id"] == i.get("source"):
+                x["etat"] = "fait"
+        dit = f"C'est installé. Essaie : {i['phrases'][0]}"
     elif oui:
-        dit = "D'accord. Ça demande du nouveau code : je l'ai mis dans ta liste pour Claude."
+        dit = "D'accord, je m'y mets. Le Prof va vérifier mon code, et je te le montre avant de l'installer."
     _save(PROGRES, d)
+    if oui and i["genre"] == "code":
+        lancer_fabrique(i.get("demande") or i["titre"], i.get("demande") or "", i["id"])
     return dit
 
 
@@ -5628,6 +5637,10 @@ def oublier_progres(genre: str, cle: str) -> None:
         d["autos"] = [a for a in d["autos"] if a["q"] != cle]
     elif genre == "code":
         d["idees"] = [{**i, "etat": "fait"} if i["genre"] == "code" and str(i["id"]) == cle else i for i in d["idees"]]
+    elif genre == "capacite":
+        d["capacites"] = [c for c in d["capacites"] if str(c["id"]) != cle]
+    elif genre == "lecon":
+        d["lecons"] = [x for x in d["lecons"] if x["lecon"] != cle]
     elif genre == "journal":
         d["journal"] = []
     _save(PROGRES, d)
@@ -5636,10 +5649,13 @@ def oublier_progres(genre: str, cle: str) -> None:
 def voir_progres() -> dict:
     d, sem = progres(), time.time() - 7 * 86400
     j = [e for e in d["journal"] if e["t"] > sem]
-    return {"idees": [{k: i[k] for k in ("id", "genre", "titre", "detail")} for i in reversed(d["idees"]) if i["etat"] == "attente"],
+    return {"idees": [{**{k: i[k] for k in ("id", "genre", "titre", "detail")}, **({"code": i["code"], "exemples": i["exemples"]} if i["genre"] == "capacite" else {})} for i in reversed(d["idees"]) if i["etat"] == "attente"],
             "appris": [{"genre": "raccourci", "cle": a, "titre": f"« {a} »", "detail": f"veut dire « {b} »"} for a, b in d["raccourcis"].items()]
             + [{"genre": "consigne", "cle": c, "titre": c, "detail": "Consigne"} for c in d["consignes"]]
-            + [{"genre": "auto", "cle": a["q"], "titre": f"« {a['q']} »", "detail": f"Envoyé chaque jour à {int(a['heure'][:2])} h{'' if a['heure'][3:] == '00' else ' ' + a['heure'][3:]}"} for a in d["autos"]],
+            + [{"genre": "auto", "cle": a["q"], "titre": f"« {a['q']} »", "detail": f"Envoyé chaque jour à {int(a['heure'][:2])} h{'' if a['heure'][3:] == '00' else ' ' + a['heure'][3:]}"} for a in d["autos"]]
+            + [{"genre": "capacite", "cle": str(c["id"]), "titre": c["titre"], "detail": f"Fonction codée par Jarvis. Dites « {c['phrases'][0]} »" if c.get("actif", True) else "Arrêtée : elle a planté, le Prof la répare"} for c in d["capacites"]],
+            "lecons": [{"genre": "lecon", "cle": x["lecon"], "titre": x["lecon"], "detail": f"Erreur vue {x['fois']} fois"} for x in sorted(d["lecons"], key=lambda x: -x["fois"])],
+            "prof": {k: _prof[k] for k in ("actif", "etape", "pct", "erreur")},
             "code": [{"genre": "code", "cle": str(i["id"]), "titre": i["titre"], "detail": i["detail"]} for i in d["idees"] if i["genre"] == "code" and i["etat"] == "oui"],
             "demandes": len(j), "rates": sum(bool(e.get("rate")) for e in j), "journal": len(d["journal"]), "reflexion": _progres["reflexion"]}
 
@@ -5701,6 +5717,11 @@ async def gerer_progres(question: str) -> str | None:
         if not voir_progres()["idees"]:
             await reflechir()
         return prochaine_idee()
+    if m := Q_CODE.match(q):
+        if ia_en_pause() or _jeu["actif"]:
+            return "Je coderai ça quand tu auras fini de jouer. Redemande-le-moi après."
+        lancer_fabrique(m.group("x").strip())
+        return "Je m'y mets. Le Prof va vérifier mon code, ça peut prendre plusieurs minutes. Je t'avertis quand c'est prêt."
     m = Q_CONSIGNE.match(q)
     reste = m.group("c") if m else q
     if r := Q_RACCOURCI.match(reste):
@@ -5747,6 +5768,438 @@ async def suivre_progres(app) -> None:
             await annoncer(app.bot, f"J'ai {n} idée{'s' if n > 1 else ''} pour m'améliorer. Va voir dans Progrès et dis-moi oui ou non.", "progres", "Je peux m'améliorer", "progres")
 
 
+# ---------------------------------------------------------------------------
+# Le Prof : Jarvis écrit lui-même de nouvelles fonctions, une deuxième IA les teste, les corrige
+# et note une leçon pour chaque erreur. Jarvis relit ces leçons avant de coder de nouveau.
+# Ces fonctions vivent à part (jamais dans ce fichier), tournent isolées (ni fichiers, ni Internet,
+# ni programmes) et s'installent seulement après ton oui.
+# ---------------------------------------------------------------------------
+
+MODELE_PROF, TAILLE_PROF = "qwen2.5-coder:7b", "4,7 Go"
+MODULES_PERMIS = ("math", "random", "datetime", "calendar", "re", "json", "statistics", "itertools", "collections", "unicodedata", "decimal", "fractions")
+NOMS_INTERDITS = {"eval", "exec", "open", "compile", "getattr", "setattr", "delattr", "globals", "locals", "vars", "input", "breakpoint", "help", "exit", "quit", "memoryview", "print"}
+DONNEES_CAP = ("maintenant", "or", "meteo", "listes", "habitudes")
+_prof: dict = {"actif": "", "etape": "", "pct": None, "erreur": "", "verrou": None}
+_taches_prof: set = set()
+Q_CODE = re.compile(r"^(?:(?:programme|code|cr[ée]e|fabrique|ajoute)[- ]toi|(?:programme|code|cr[ée]e|fabrique)(?=\s+une?\s+(?:nouvelle\s+)?(?:fonction|capacit[ée])))\s+"
+                    r"(?:une?\s+(?:nouvelle\s+)?(?:fonction|capacit[ée])\s*)?(?:pour\s+|qui\s+|afin de\s+|:\s*)?(?P<x>.{8,300})$", re.I)
+# Ce qu'une fonction apprise n'a pas le droit de demander à Jarvis, même approuvée.
+ORDRE_INTERDIT = re.compile(r"\b(?:envoie|ecris|reponds|efface|supprime|oublie|paye?|achete|vends?|annule|deplace|eteins|redemarre|programme|code|confirme|oui|mets toi)\b|quand je dis|dorenavant")
+PHRASES_NEUTRES = ("Bonjour", "Merci beaucoup", "Quelle heure est-il ?", "Raconte-moi une blague", "Quelle est la capitale du Japon ?", "Explique-moi c'est quoi l'inflation",
+                   "Mets ma musique", "Quelle est la météo ?", "Comment ça va ?", "Qui a gagné hier ?")
+
+CONTRAT = """Tu écris un petit module Python pour Jarvis, un assistant vocal en français. Règles obligatoires :
+- MOTS = [...] : les mots-clés (sans accents, en minuscules) qui déclenchent la fonction. Choisis des mots précis.
+- def repondre(question, donnees): question est en minuscules et sans accents. Retourne None si la question ne concerne pas cette fonction.
+- Sinon retourne une phrase courte en français, en tutoyant (elle sera lue à voix haute), ou {"dire": "phrase", "faire": ["ouvre spotify"]} pour faire exécuter au plus 4 commandes que Jarvis connaît déjà.
+- donnees contient : "maintenant" (texte ISO, ex. "2026-12-29T21:05:00"), "or" (prix de l'or en dollars US, ou None), "meteo" (dict ou None), "listes" (dict nom -> liste), "habitudes" (liste de noms).
+- Imports permis seulement : """ + ", ".join(MODULES_PERMIS) + """.
+- Interdit : fichiers, Internet, print, input, classes, attributs ou noms qui commencent par « _ », code hors des fonctions (sauf les constantes).
+Exemple :
+```python
+from datetime import datetime
+
+MOTS = ["fin de semaine", "weekend"]
+
+def repondre(question, donnees):
+    if "combien" not in question and "quand" not in question:
+        return None
+    jour = datetime.fromisoformat(donnees["maintenant"]).weekday()
+    if jour >= 5:
+        return "C'est déjà la fin de semaine."
+    n = 5 - jour
+    return f"Il reste {n} jour{'s' if n > 1 else ''} avant la fin de semaine."
+```"""
+
+LECONS_SURES = {   # leçons écrites d'avance pour les erreurs que la machine reconnaît à coup sûr
+    "syntaxe": "Relis les parenthèses, les guillemets et l'indentation : le code doit se lire sans erreur.",
+    "import": "Importe seulement les modules permis.",
+    "interdit": "N'utilise jamais de fichiers, d'Internet, print, input ni de noms qui commencent par un soulignement.",
+    "mots": "Mets dans MOTS au moins un mot présent dans chaque façon de demander, en minuscules et sans accents.",
+    "muet": "Compare avec des mots sans accents et en minuscules, parce que la question arrive comme ça.",
+    "bavard": "Retourne None quand la question ne parle pas de ton sujet.",
+    "reponse": "Retourne une phrase, ou un dictionnaire avec « dire » et « faire », rien d'autre.",
+    "long": "Garde la réponse courte : elle est lue à voix haute.",
+    "temps": "Évite les boucles sans fin : la réponse doit arriver en moins de deux secondes.",
+}
+
+# Ce petit programme roule dans un processus séparé. Une fois les modules chargés, il ne peut plus ouvrir ni fichier ni connexion.
+_BAC_A_SABLE = r"""
+import sys, json, resource, time
+import _strptime, locale, math, random, datetime, calendar, re, statistics, itertools, collections, unicodedata, decimal, fractions
+e = json.loads(sys.stdin.read()); time.localtime(); datetime.datetime.strptime("2026", "%Y")
+for quoi, n in ((resource.RLIMIT_CPU, 3), (resource.RLIMIT_AS, 512 * 1024 * 1024), (resource.RLIMIT_FSIZE, 1 << 20), (resource.RLIMIT_NPROC, 0), (resource.RLIMIT_NOFILE, 0)):
+    try: resource.setrlimit(quoi, (n, n))
+    except (ValueError, OSError): sys.exit(3)
+sortie = []
+try:
+    espace = {"__name__": "capacite"}
+    exec(compile(e["code"], "capacite", "exec"), espace)
+    for q in e["questions"]:
+        try:
+            r = espace["repondre"](q, json.loads(json.dumps(e["donnees"])))
+            json.dumps(r); sortie.append({"r": r})
+        except Exception as x:
+            t = x.__traceback__; ligne = 0
+            while t:
+                if t.tb_frame.f_code.co_filename == "capacite": ligne = t.tb_lineno
+                t = t.tb_next
+            sortie.append({"e": f"{type(x).__name__} à la ligne {ligne} : {x}"[:300]})
+except Exception as x:
+    sortie = [{"e": f"{type(x).__name__} : {x}"[:300]}] * len(e["questions"])
+sys.stdout.write(json.dumps(sortie))
+"""
+
+
+def verifier_code(code: str) -> list[tuple[str, str]]:
+    """Lit le code sans l'exécuter. Retourne les erreurs : [(genre, message)]."""
+    import ast
+    import importlib
+    import types
+
+    try:
+        arbre = ast.parse(code)
+    except (SyntaxError, ValueError) as exc:
+        return [("syntaxe", f"Erreur de syntaxe à la ligne {getattr(exc, 'lineno', '?')} : {getattr(exc, 'msg', exc)}")]
+    if len(code) > 8000:
+        return [("long", "Le code est trop long (8000 caractères au plus).")]
+    sous_modules = {n for m in MODULES_PERMIS for n, v in vars(importlib.import_module(m)).items() if isinstance(v, types.ModuleType)}
+    err, mots, fonction = [], None, False
+    for n in arbre.body:
+        if isinstance(n, ast.FunctionDef):
+            if n.decorator_list:
+                err.append(("interdit", "Pas de décorateurs."))
+            if n.name == "repondre":
+                fonction = len(n.args.args) == 2
+        elif isinstance(n, ast.Assign):
+            if any(isinstance(c, ast.Name) and c.id == "MOTS" for c in n.targets):
+                try:
+                    mots = ast.literal_eval(n.value)
+                except ValueError:
+                    mots = None
+        elif not (isinstance(n, (ast.Import, ast.ImportFrom)) or (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))):
+            err.append(("interdit", f"Ligne {n.lineno} : du code hors d'une fonction."))
+    for n in ast.walk(arbre):
+        if isinstance(n, ast.Import):
+            err += [("import", f"Le module « {a.name} » n'est pas permis.") for a in n.names if a.name not in MODULES_PERMIS]
+        elif isinstance(n, ast.ImportFrom):
+            if n.level or n.module not in MODULES_PERMIS:
+                err.append(("import", f"Le module « {n.module} » n'est pas permis."))
+            err += [("interdit", f"Import interdit : {a.name}") for a in n.names if a.name.startswith("_") or a.name == "*" or a.name in sous_modules - set(MODULES_PERMIS)]
+        elif isinstance(n, ast.Attribute) and (n.attr.startswith(("_", "f_", "gi_", "tb_", "cr_", "ag_", "co_")) or n.attr in sous_modules):
+            err.append(("interdit", f"Ligne {n.lineno} : « .{n.attr} » est interdit."))
+        elif isinstance(n, ast.Name) and (n.id in NOMS_INTERDITS or n.id.startswith("__")):
+            err.append(("interdit", f"Ligne {n.lineno} : « {n.id} » est interdit."))
+        elif isinstance(n, (ast.ClassDef, ast.Global, ast.AsyncFunctionDef, ast.Await)):
+            err.append(("interdit", f"Ligne {n.lineno} : pas de classe, de global ni d'async."))
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and "__" in n.value:
+            err.append(("interdit", "Pas de « __ » dans les textes."))
+    if not fonction:
+        err.append(("reponse", "Il manque def repondre(question, donnees)."))
+    if not (isinstance(mots, list) and mots and all(isinstance(m, str) and len(_simple(m)) >= 3 for m in mots)):
+        err.append(("mots", "MOTS doit être une liste d'au moins un mot de 3 lettres ou plus."))
+    return list(dict.fromkeys(err))[:6]
+
+
+def mots_du_code(code: str) -> list[str]:
+    import ast
+
+    for n in ast.parse(code).body:
+        if isinstance(n, ast.Assign) and any(isinstance(c, ast.Name) and c.id == "MOTS" for c in n.targets):
+            return [_simple(m) for m in ast.literal_eval(n.value)]
+    return []
+
+
+def _pour_code(q: str) -> str:
+    return _sans_accents(q.replace("’", "'")).strip()
+
+
+def rouler_code(code: str, questions: list[str], donnees: dict) -> list[dict]:
+    """Exécute la fonction dans son bac à sable. Une réponse par question : {"r": …} ou {"e": erreur}."""
+    import subprocess
+
+    if "isole" not in _prof:   # coupe aussi le réseau quand Linux le permet
+        try:
+            _prof["isole"] = ["unshare", "-rn"] if subprocess.run(["unshare", "-rn", "true"], capture_output=True, timeout=5).returncode == 0 else []
+        except (OSError, subprocess.SubprocessError):
+            _prof["isole"] = []
+    entree = json.dumps({"code": code, "questions": [_pour_code(q) for q in questions], "donnees": donnees}, default=str)
+    try:
+        r = subprocess.run([*_prof["isole"], sys.executable, "-I", "-c", _BAC_A_SABLE], input=entree, capture_output=True, text=True, timeout=6,
+                           cwd=tempfile.gettempdir(), env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "TZ": os.environ.get("TZ", "")} if os.environ.get("TZ") else {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"})
+        return json.loads(r.stdout[:200000])
+    except subprocess.TimeoutExpired:
+        return [{"e": "temps : trop long, sans doute une boucle sans fin"}] * len(questions)
+    except (json.JSONDecodeError, OSError):
+        return [{"e": "temps : le programme s'est arrêté (trop de calculs ou de mémoire)"}] * len(questions)
+
+
+def lire_reponse(r) -> tuple[str, list[str]] | None:
+    """Réponse valide d'une fonction → (phrase, commandes). None si elle est mal faite."""
+    if isinstance(r, str) and r.strip():
+        return r.strip(), []
+    if isinstance(r, dict) and isinstance(r.get("dire"), str) and isinstance(r.get("faire", []), list) and all(isinstance(x, str) for x in r.get("faire", [])):
+        if (r["dire"].strip() or r.get("faire")) and not any(ORDRE_INTERDIT.search(_simple(x)) for x in r.get("faire", [])):
+            return r["dire"].strip(), r.get("faire", [])[:4]
+    return None
+
+
+def essayer_code(code: str, phrases_oui: list[str], demande: str, donnees: dict) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """L'examen du Prof, sans IA : (erreurs, [(phrase, réponse)])."""
+    err = verifier_code(code)
+    if err:
+        return err, []
+    mots, sujet = mots_du_code(code), {m for m in _simple(demande + " " + " ".join(phrases_oui)).split() if len(m) > 3}
+    non = [q for q in PHRASES_NEUTRES if not sujet & set(_simple(q).split())]
+    for q in phrases_oui:
+        if not any(m in _simple(q) for m in mots):
+            err.append(("mots", f"« {q} » ne contient aucun des MOTS."))
+    sorties, bon = rouler_code(code, [*phrases_oui, *non], donnees), []
+    for q, o in zip([*phrases_oui, *non], sorties):
+        if "e" in o:
+            err.append(("temps" if o["e"].startswith("temps") else "plante", f"Avec « {q} » : {o['e']}"))
+        elif q in non:
+            if o["r"] is not None and any(m in _simple(q) for m in mots):
+                err.append(("bavard", f"Répond à « {q} », qui n'a pas rapport."))
+        elif o["r"] is None:
+            err.append(("muet", f"Ne répond rien à « {q} »."))
+        elif (l := lire_reponse(o["r"])) is None:
+            err.append(("reponse", f"Réponse invalide ou commande interdite pour « {q} » : {str(o['r'])[:120]}"))
+        elif len(l[0]) > 500:
+            err.append(("long", f"Réponse trop longue pour « {q} »."))
+        else:
+            bon.append((q, l[0] + (f" [fait : {', '.join(l[1])}]" if l[1] else "")))
+    return list(dict.fromkeys(err))[:6], bon
+
+
+async def donnees_cap(code: str) -> dict:
+    """Seulement ce que le code utilise. En cas de panne : None."""
+    d = {"maintenant": datetime.now().isoformat(timespec="seconds"), "or": None, "meteo": None, "listes": {}, "habitudes": []}
+    try:
+        if re.search(r"[\"']or[\"']", code):
+            d["or"] = (await _avec_cache("cap_or", 60, prix_or))["prix"]
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if "meteo" in code:
+            d["meteo"] = await _avec_cache("cap_meteo", 600, weather_data, load_settings())
+    except Exception:  # noqa: BLE001
+        pass
+    if "listes" in code:
+        d["listes"] = listes()
+    if "habitudes" in code:
+        d["habitudes"] = [h["nom"] for h in voir_habitudes()]
+    return d
+
+
+async def ia_code(messages: list[dict], prof: bool) -> str:
+    """prof=True : la deuxième IA, si elle est installée. Sinon la même IA joue les deux rôles."""
+    async with httpx.AsyncClient(timeout=900) as client:
+        nom = await pick_model(client)
+        if prof and await prof_installe():
+            nom = MODELE_PROF
+        body = {"model": nom, "messages": messages, "stream": False, "think": False, "options": {"num_ctx": 8192, "temperature": 0.2, "num_predict": 2500}, "keep_alive": "3m"}
+        r = await client.post(f"{OLLAMA}/api/chat", json=body)
+        if r.status_code == 400:
+            body.pop("think")
+            r = await client.post(f"{OLLAMA}/api/chat", json=body)
+        r.raise_for_status()
+        return re.sub(r"<think>.*?</think>", "", r.json().get("message", {}).get("content", "") or "", flags=re.S)
+
+
+async def prof_installe() -> bool:
+    try:
+        async with httpx.AsyncClient(timeout=5) as client:
+            return any(m.get("name") == MODELE_PROF for m in (await client.get(f"{OLLAMA}/api/tags")).json().get("models", []))
+    except (httpx.HTTPError, ValueError):
+        return False
+
+
+async def installer_prof() -> None:
+    _prof.update(pct=0, erreur="")
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(60, read=600)) as client:
+            async with client.stream("POST", f"{OLLAMA}/api/pull", json={"model": MODELE_PROF}) as r:
+                r.raise_for_status()
+                async for ligne in r.aiter_lines():
+                    d = json.loads(ligne) if ligne.strip() else {}
+                    if d.get("error"):
+                        raise RuntimeError(d["error"])
+                    if d.get("total"):
+                        _prof["pct"] = max(_prof["pct"], round(100 * d.get("completed", 0) / d["total"])) if d["total"] > 1e8 else _prof["pct"]
+    except Exception as exc:  # noqa: BLE001
+        _prof["erreur"] = f"Le téléchargement a échoué : {str(exc)[:120]}"
+    finally:
+        _prof["pct"] = None
+
+
+def extraire_code(texte: str) -> str:
+    blocs = re.findall(r"```(?:python|py)?\s*\n(.*?)```", texte, re.S)
+    code = max(blocs, key=len) if blocs else (texte if "def repondre" in texte else "")
+    return code.strip()
+
+
+def noter_lecon(lecon: str, erreur: str = "") -> None:
+    """Une erreur, une leçon. La même erreur revue augmente son compteur (et elle remonte dans la liste)."""
+    import difflib
+
+    lecon = re.sub(r"\s+", " ", lecon).strip(" -*")[:220]
+    if len(lecon) < 12:
+        return
+    d = progres()
+    for x in d["lecons"]:
+        if difflib.SequenceMatcher(None, _simple(x["lecon"]), _simple(lecon)).ratio() > 0.75:
+            x.update(fois=x["fois"] + 1, t=time.time(), erreur=erreur[:200] or x.get("erreur", ""))
+            break
+    else:
+        d["lecons"].append({"lecon": lecon, "erreur": erreur[:200], "fois": 1, "t": time.time()})
+    d["lecons"] = sorted(d["lecons"], key=lambda x: (x["fois"], x["t"]))[-40:]
+    _save(PROGRES, d)
+
+
+def lecons_texte() -> str:
+    l = sorted(progres()["lecons"], key=lambda x: (x["fois"], x["t"]), reverse=True)[:14]
+    return ("\n\nErreurs que tu as déjà faites. Ne les refais pas :\n" + "\n".join(f"- {x['lecon']}" for x in l)) if l else ""
+
+
+async def cahier_du_prof(demande: str) -> tuple[str, list[str]]:
+    """Le Prof décide d'abord comment la fonction sera testée : (titre, façons de la demander)."""
+    brut = await ia_code([{"role": "system", "content": "Tu prépares des tests pour un assistant vocal en français. Tu réponds seulement en JSON."},
+                          {"role": "user", "content": f"Fonction demandée : « {demande} ».\nDonne un titre de 6 mots au plus et 4 phrases courtes, naturelles et différentes que l'utilisateur dirait "
+                           'à voix haute pour s\'en servir. Format : {"titre": "...", "phrases": ["...", "...", "...", "..."]}'}], prof=True)
+    try:
+        d = json.loads(re.search(r"\{.*\}", brut, re.S).group(0))
+        phrases_oui = [str(x).strip()[:120] for x in d["phrases"] if len(_simple(str(x))) > 3][:4]
+        if phrases_oui:
+            return str(d.get("titre") or demande).strip()[:70], phrases_oui
+    except (AttributeError, KeyError, TypeError, json.JSONDecodeError):
+        pass
+    return demande[:70], [demande]
+
+
+async def fabriquer(demande: str, phrase: str = "", ident: int = 0, reparer: dict | None = None) -> bool:
+    """Jarvis code, le Prof corrige, jusqu'à ce que l'examen passe. Finit par une proposition à approuver."""
+    if _prof["verrou"] is None:
+        _prof["verrou"] = asyncio.Lock()
+    async with _prof["verrou"]:
+        _prof.update(actif=demande[:120], etape="Le Prof prépare l'examen", erreur="")
+        try:
+            if reparer:
+                titre, essais, code = reparer["titre"], reparer["phrases"], reparer["code"]
+            else:
+                titre, essais = await cahier_du_prof(demande)
+                essais = list(dict.fromkeys([*([phrase] if phrase else []), *essais]))[:5]
+                _prof["etape"] = "Jarvis écrit le code"
+                code = extraire_code(await ia_code([{"role": "system", "content": CONTRAT + lecons_texte()}, {"role": "user", "content":
+                    f"Écris le module pour : {demande}\nIl doit répondre à ces phrases :\n" + "\n".join(f"- {q}" for q in essais) + "\nDonne seulement le bloc de code."}], prof=False))
+            appris, avis, err, bon = 0, 0, [], []
+            for tour in range(1, 7):
+                if _jeu["actif"]:
+                    raise RuntimeError("Tu joues : on reprendra plus tard.")
+                _prof["etape"] = f"Le Prof teste (essai {tour})"
+                donnees = await donnees_cap(code)
+                err, bon = await asyncio.to_thread(essayer_code, code, essais, demande, donnees)
+                constat = "\n".join(f"- {m}" for _, m in err)
+                if tour == 1 and reparer and reparer.get("panne"):
+                    constat, err = f"- En vrai, elle a planté : {reparer['panne']}\n{constat}", err or [("plante", reparer["panne"])]
+                for genre in dict.fromkeys(g for g, _ in err):
+                    if genre in LECONS_SURES:
+                        noter_lecon(LECONS_SURES[genre], next(m for g, m in err if g == genre))
+                        appris += 1
+                if err:
+                    travail = f"L'examen a trouvé ces erreurs :\n{constat}\n\nCorrige-les."
+                else:
+                    if avis >= 2:
+                        break   # l'examen passe ; le Prof hésite encore : on le dira
+                    travail = ("L'examen passe. Voici les vraies réponses obtenues :\n" + "\n".join(f"- « {q} » → {r}" for q, r in bon)
+                               + f"\n(date et heure du test : {donnees['maintenant']})\nVérifie que chaque réponse est juste et utile. Si tout est bon, réponds seulement : OK. Sinon, corrige.")
+                    _prof["etape"] = "Le Prof relit le code"
+                rep_prof = await ia_code([{"role": "system", "content": CONTRAT + "\n\nTu es le Prof : tu vérifies et corriges le code d'un élève. Quand tu corriges, réponds exactement ainsi, sans rien d'autre :\n"
+                                           "ERREUR: ce qui n'allait pas, en une phrase\nLECON: la règle générale à retenir pour les prochains codes, en une phrase\n```python\nle module complet corrigé\n```"},
+                                          {"role": "user", "content": f"Fonction demandée : {demande}\nCode de l'élève :\n```python\n{code}\n```\n\n{travail}"}], prof=True)
+                nouveau = extraire_code(rep_prof)
+                if not err and not nouveau and re.match(r"\W*ok\b", rep_prof.strip(), re.I):
+                    avis = 0
+                    break
+                if not err:
+                    avis += 1
+                if m := re.search(r"LE[CÇ]ON\s*:\s*(.+)", rep_prof, re.I):
+                    # Une leçon seulement si l'examen a vraiment trouvé une erreur : l'avis d'une IA seule peut être faux.
+                    if any(g == "plante" for g, _ in err):
+                        noter_lecon(m.group(1), constat)
+                        appris += 1
+                if nouveau and nouveau != code:
+                    if not err and (await asyncio.to_thread(essayer_code, nouveau, essais, demande, donnees))[0]:
+                        continue   # sa « correction » brise ce qui marchait : on garde l'ancien code
+                    code = nouveau
+                elif err:
+                    _prof["etape"] = "Jarvis recommence avec ses leçons"
+                    code = extraire_code(await ia_code([{"role": "system", "content": CONTRAT + lecons_texte()}, {"role": "user", "content":
+                        f"Écris le module pour : {demande}\nPhrases à comprendre :\n" + "\n".join(f"- {q}" for q in essais) + f"\nTa version d'avant avait ces erreurs :\n{constat}\nDonne seulement le bloc de code."}], prof=False)) or code
+            else:
+                err, bon = await asyncio.to_thread(essayer_code, code, essais, demande, await donnees_cap(code))
+            if err:
+                _prof["erreur"] = f"« {titre} » : pas réussi après 6 essais ({err[0][1][:120]})"
+                return False
+            d = progres()
+            detail = ("Réparée par le Prof." if reparer else f"Codée par Jarvis, vérifiée par le Prof en {tour} essai{'s' if tour > 1 else ''}.") + (
+                " Le Prof n'est pas certain que les réponses sont justes : regarde bien les exemples." if avis else "")
+            d["idees"].append({"id": max((i["id"] for i in d["idees"]), default=0) + 1, "cle": f"capacite:{time.time()}", "genre": "capacite", "titre": titre, "detail": detail, "etat": "attente",
+                               "t": time.time(), "code": code, "phrases": essais, "demande": demande, "source": ident, "exemples": bon[:4], "remplace": (reparer or {}).get("id")})
+            _save(PROGRES, d)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            _prof["erreur"] = f"Le codage s'est arrêté : {str(exc)[:160] or type(exc).__name__}"
+            print(f"Prof : {exc!r}", flush=True)
+            return False
+        finally:
+            _prof.update(actif="", etape="")
+
+
+def lancer_fabrique(demande: str, phrase: str = "", ident: int = 0, reparer: dict | None = None) -> None:
+    async def tout():
+        ok = await fabriquer(demande, phrase, ident, reparer)
+        if not ok and not ident and not reparer:   # garder la demande : on pourra réessayer ou la donner à Claude
+            d = progres()
+            if proposer(d, "code", demande, f"Apprendre à : {demande}", _prof["erreur"], demande=demande):
+                d["idees"][-1]["etat"] = "oui"
+                _save(PROGRES, d)
+        await annoncer(None, "Ma nouvelle fonction est prête et le Prof l'a vérifiée. Va voir dans Progrès et dis-moi si je l'installe." if ok
+                       else "Je n'ai pas réussi à coder cette fonction. Je l'ai gardée dans ta liste.", "progres", "Nouvelle fonction" if ok else "Pas réussi cette fois", "progres")
+
+    t = asyncio.get_running_loop().create_task(tout())
+    _taches_prof.add(t)
+    t.add_done_callback(_taches_prof.discard)
+
+
+async def capacite(question: str) -> str | None:
+    """Les fonctions que Jarvis a codées et que tu as approuvées. None si aucune ne correspond."""
+    x = _simple(question)
+    for c in progres()["capacites"]:
+        if not c.get("actif", True) or not any(m in x for m in c["mots"]):
+            continue
+        o = (await asyncio.to_thread(rouler_code, c["code"], [question], await donnees_cap(c["code"])))[0]
+        l = lire_reponse(o["r"]) if "r" in o else None
+        if "r" in o and o["r"] is None:
+            continue
+        if l:
+            dits = [l[0]] if l[0] else []
+            for ordre in l[1]:
+                r = await commandes(ordre)
+                if r is None:
+                    dits.append(f"Je n'ai pas compris l'étape « {ordre} ».")
+            return " ".join(dits) or "C'est fait."
+        d = progres()
+        for y in d["capacites"]:
+            if y["id"] == c["id"]:
+                y["pannes"] = y.get("pannes", 0) + 1
+                if y["pannes"] >= 2:   # deux pannes : on l'arrête et le Prof la répare
+                    y["actif"] = False
+                    lancer_fabrique(y["demande"], reparer={**y, "phrases": list(dict.fromkeys([question, *y["phrases"]]))[:5], "panne": o.get("e", "réponse invalide")})
+        _save(PROGRES, d)
+    return None
+
+
 async def intention(question: str) -> str | None:
     """Les commandes directes, avec ce que Jarvis a appris. None sinon → l'IA répond."""
     question = raccourci(question)
@@ -5758,6 +6211,8 @@ async def intention(question: str) -> str | None:
     if (r := await gerer_progres(question)) is not None:
         return r
     if (r := await commandes(question)) is not None:
+        noter(question, True, r)
+    elif (r := await capacite(question)) is not None:
         noter(question, True, r)
     return r
 
@@ -7067,10 +7522,15 @@ PAGE_AUTO = r"""<!doctype html>
   <div class="entete"><div><h1>Progrès</h1><div class="sous" id="gSous"></div></div></div>
   <div id="gIdees"></div>
   <button class="grandBouton second dyn" id="gChercher">Chercher des idées maintenant</button>
+  <h2>Coder une nouvelle fonction</h2>
+  <div class="bloc texte"><form id="gForm"><div class="champs" style="grid-template-columns:1fr"><label>Ce qu'il devrait savoir faire<input id="gDemande" autocomplete="off" maxlength="300" placeholder="Me dire combien de jours il reste avant l'été"></label></div><button class="grandBouton dyn" id="gCoder">Jarvis, code ça</button></form>
+    <p id="gEtat" class="sous" role="status" style="margin:10px 0 0" hidden></p></div>
+  <div class="bloc" id="gProfBloc"><button class="rang" id="gProf"><span>Donner son propre cerveau au Prof<small id="gProfTexte"></small></span></button></div>
   <div id="gApprisBloc"><h2>Ce qu'il a appris</h2><div class="bloc" id="gAppris"></div></div>
-  <div id="gCodeBloc"><h2>À faire programmer</h2><div class="bloc" id="gCode"></div><button class="grandBouton second dyn" id="gCopier">Copier la liste pour Claude</button></div>
+  <div id="gLeconsBloc"><h2>Les leçons du Prof</h2><div class="bloc" id="gLecons"></div></div>
+  <div id="gCodeBloc"><h2>À programmer</h2><div class="bloc" id="gCode"></div><button class="grandBouton second dyn" id="gCopier">Copier la liste pour Claude</button></div>
   <h2>Lui apprendre quelque chose</h2>
-  <div class="bloc"><div class="rang"><span>« Quand je dis bonne nuit, ça veut dire éteins l'écran »<small>Un raccourci à vous</small></span></div><div class="rang"><span>« Dorénavant, réponds sans blagues »<small>Une façon de répondre</small></span></div><div class="rang"><span>« Je voulais dire… »<small>Juste après qu'il a mal compris</small></span></div></div>
+  <div class="bloc"><div class="rang"><span>« Quand je dis bonne nuit, ça veut dire éteins l'écran »<small>Un raccourci à vous</small></span></div><div class="rang"><span>« Dorénavant, réponds sans blagues »<small>Une façon de répondre</small></span></div><div class="rang"><span>« Programme-toi pour choisir pile ou face »<small>Il code une nouvelle fonction</small></span></div><div class="rang"><span>« Je voulais dire… »<small>Juste après qu'il a mal compris</small></span></div></div>
   <div class="bloc"><button class="rang" id="gEffacer"><span>Effacer l'historique de mes demandes<small id="gNb"></small></span></button></div>
 </main>
 
@@ -7677,15 +8137,20 @@ async function agirHab(b) { try { const d = await poster('/habitudes', b); dessi
 $('hForm').onsubmit = async e => { e.preventDefault(); const j = [...document.querySelectorAll('#hJours [aria-pressed=true]')].map(b => Number(b.dataset.j)); if (!j.length) { toast('Choisissez au moins un jour'); return; } if (await agirHab({ action:'ajouter', nom:$('hNom').value, heure:$('hHeure').value, jours:j })) { $('hNom').value = $('hHeure').value = ''; document.activeElement.blur(); } };
 
 /* ---------- Progrès ---------- */
-let gDonnees = null;
+let gDonnees = null, gSuivi = 0;
 ouvertures.progres = async () => { try { dessinerProgres(await lire('/progres')); } catch (e) { toast('Le PC ne répond pas'); } };
 function dessinerProgres(d) { if (d.erreur || d.dit) toast(d.erreur || d.dit); gDonnees = d; const n = d.idees.length; $('gSous').textContent = n ? `${n} idée${n > 1 ? 's' : ''} à approuver` : d.demandes ? `${d.demandes} demande${d.demandes > 1 ? 's' : ''} cette semaine, ${d.rates} qu'il n'a pas su faire` : 'Il apprend en vous parlant';
-  $('gIdees').innerHTML = d.idees.map(i => `<div class="bloc texte"><b style="font-size:17px">${esc(i.titre)}</b><p style="margin:4px 0 14px;color:var(--muted)">${esc(i.detail)}${i.genre === 'code' ? ' Demande du nouveau code.' : ''}</p><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><button class="grandBouton second dyn" style="margin:0" data-id="${i.id}">Non</button><button class="grandBouton dyn" style="margin:0" data-id="${i.id}" data-oui="1">Oui</button></div></div>`).join('') || '<div class="bloc texte"><p style="margin:0">Aucune idée en attente. Quand il en trouve une, elle arrive ici et rien ne change sans votre oui.</p></div>';
-  const rangs = l => l.map(x => `<div class="rang"><span>${esc(x.titre)}<small>${esc(x.detail)}</small></span><button class="gX" data-g="${x.genre}" data-c="${esc(x.cle).replace(/"/g, '&quot;')}" aria-label="Enlever">✕</button></div>`).join('');
-  $('gApprisBloc').hidden = !d.appris.length; $('gAppris').innerHTML = rangs(d.appris); $('gCodeBloc').hidden = !d.code.length; $('gCode').innerHTML = rangs(d.code); $('gNb').textContent = d.journal ? `${d.journal} demande${d.journal > 1 ? 's' : ''}, gardées 30 jours sur votre PC seulement` : 'Rien de gardé'; }
+  $('gIdees').innerHTML = d.idees.map(i => `<div class="bloc texte"><b style="font-size:17px">${esc(i.titre)}</b><p style="margin:4px 0 14px;color:var(--muted)">${esc(i.detail)}${i.genre === 'code' ? ' Jarvis le coderait et le Prof vérifierait.' : ''}</p>${i.genre === 'capacite' ? i.exemples.map(x => `<p style="margin:0 0 10px"><span style="color:var(--muted)">« ${esc(x[0])} »</span><br>${esc(x[1])}</p>`).join('') + `<details style="margin:0 0 14px"><summary style="min-height:44px;display:flex;align-items:center;color:var(--cyan);cursor:pointer">Voir le code</summary><pre style="margin:0;overflow-x:auto;font-size:12.5px;line-height:1.45;user-select:text;-webkit-user-select:text">${esc(i.code)}</pre></details>` : ''}<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><button class="grandBouton second dyn" style="margin:0" data-id="${i.id}">${i.genre === 'capacite' ? 'Jeter' : 'Non'}</button><button class="grandBouton dyn" style="margin:0" data-id="${i.id}" data-oui="1">${i.genre === 'capacite' ? 'Installer' : i.genre === 'code' ? 'Oui, code ça' : 'Oui'}</button></div></div>`).join('') || '<div class="bloc texte"><p style="margin:0">Aucune idée en attente. Quand il en trouve une, elle arrive ici et rien ne change sans votre oui.</p></div>';
+  const rangs = l => l.map(x => `<div class="rang"><span>${esc(x.titre)}<small>${esc(x.detail)}</small></span>${x.genre === 'code' ? `<button class="gX dyn" style="width:auto;padding:0 10px;color:var(--cyan)" data-coder="${x.cle}">Coder</button>` : ''}<button class="gX" data-g="${x.genre}" data-c="${esc(x.cle).replace(/"/g, '&quot;')}" aria-label="Enlever">✕</button></div>`).join('');
+  $('gApprisBloc').hidden = !d.appris.length; $('gAppris').innerHTML = rangs(d.appris); $('gCodeBloc').hidden = !d.code.length; $('gCode').innerHTML = rangs(d.code); $('gLeconsBloc').hidden = !d.lecons.length; $('gLecons').innerHTML = rangs(d.lecons);
+  const f = d.prof, fait = f.actif ? `${f.etape}…` : f.erreur; $('gEtat').hidden = !fait; $('gEtat').textContent = fait; $('gEtat').style.color = f.actif ? 'var(--cyan)' : 'var(--amber)'; $('gCoder').disabled = !!f.actif; $('gCoder').textContent = f.actif ? 'Jarvis travaille…' : 'Jarvis, code ça';
+  $('gProfBloc').hidden = d.prof_la && f.pct === null; $('gProf').disabled = f.pct !== null; $('gProfTexte').textContent = f.pct !== null ? `Téléchargement : ${f.pct} %` : `Une deuxième IA, spécialisée en code (${d.prof_taille}). Sans elle, la même IA fait les deux rôles`;
+  clearTimeout(gSuivi); if (f.actif || f.pct !== null) gSuivi = setTimeout(() => { if (vue === 'progres') ouvertures.progres(); }, 3000); $('gNb').textContent = d.journal ? `${d.journal} demande${d.journal > 1 ? 's' : ''}, gardées 30 jours sur votre PC seulement` : 'Rien de gardé'; }
 async function agirProgres(b) { try { dessinerProgres(await poster('/progres', b)); } catch (e) { toast('Le PC ne répond pas'); } }
 $('gIdees').onclick = e => { const b = e.target.closest('[data-id]'); if (b) { b.disabled = true; agirProgres({ action:'decider', id:Number(b.dataset.id), oui:!!b.dataset.oui }); } };
-['gAppris', 'gCode'].forEach(z => { let pret = null; $(z).onclick = e => { const b = e.target.closest('[data-g]'); if (!b) return; if (pret !== b) { pret = b; toast('Touchez encore pour l\'enlever'); return; } agirProgres({ action:'oublier', genre:b.dataset.g, cle:b.dataset.c }); }; });
+['gAppris', 'gCode', 'gLecons'].forEach(z => { let pret = null; $(z).onclick = e => { const k = e.target.closest('[data-coder]'); if (k) { agirProgres({ action:'coder', id:Number(k.dataset.coder) }); $('defile').scrollTop = 0; return; } const b = e.target.closest('[data-g]'); if (!b) return; if (pret !== b) { pret = b; toast('Touchez encore pour l\'enlever'); return; } agirProgres({ action:'oublier', genre:b.dataset.g, cle:b.dataset.c }); }; });
+$('gForm').onsubmit = async e => { e.preventDefault(); document.activeElement.blur(); const v = $('gDemande').value.trim(); if (v.length < 8) { toast('Décrivez ce qu\'il devrait savoir faire'); return; } await agirProgres({ action:'coder', demande:v }); $('gDemande').value = ''; };
+$('gProf').onclick = () => agirProgres({ action:'installer_prof' });
 $('gChercher').onclick = async () => { const b = $('gChercher'); b.disabled = true; b.textContent = 'Il réfléchit…'; await agirProgres({ action:'reflechir' }); b.disabled = false; b.textContent = 'Chercher des idées maintenant'; };
 $('gCopier').onclick = async () => { const t = 'Voici ce que j\'aimerais ajouter à mon Jarvis :\n' + gDonnees.code.map(x => '- ' + x.titre).join('\n'); try { await navigator.clipboard.writeText(t); toast('Copié. Collez-le dans votre conversation avec Claude'); } catch (e) { prompt('Copiez cette liste :', t); } };
 let gPret = 0; $('gEffacer').onclick = () => { if (Date.now() - gPret > 4000) { gPret = Date.now(); toast('Touchez encore pour tout effacer'); return; } gPret = 0; agirProgres({ action:'oublier', genre:'journal' }); };
@@ -10388,12 +10853,27 @@ def build_web_app():
                     r = {"dit": decider(int(b["id"]), bool(b.get("oui")))}
                 elif b.get("action") == "oublier":
                     oublier_progres(str(b["genre"]), str(b.get("cle") or ""))
+                elif b.get("action") == "coder":
+                    i = next((i for i in progres()["idees"] if i["id"] == int(b.get("id") or 0) and i["genre"] == "code"), None)
+                    quoi = (i.get("demande") or i["titre"]) if i else str(b.get("demande") or "").strip()[:300]
+                    if _prof["actif"]:
+                        r = {"erreur": "Jarvis est déjà en train de coder"}
+                    elif len(quoi) < 8:
+                        r = {"erreur": "Décrivez ce qu'il devrait savoir faire"}
+                    else:
+                        lancer_fabrique(quoi, quoi if i else "", i["id"] if i else 0)
+                        _prof.update(actif=quoi[:120], etape="Jarvis se prépare", erreur="")
+                elif b.get("action") == "installer_prof":
+                    if _prof["pct"] is None:
+                        _prof["pct"] = 0
+                        _taches_prof.add(t := asyncio.create_task(installer_prof()))
+                        t.add_done_callback(_taches_prof.discard)
                 elif b.get("action") == "reflechir":
                     n = await reflechir()
                     r = {"dit": f"{n} nouvelle{'s' if n > 1 else ''} idée{'s' if n > 1 else ''}" if n else "Rien de nouveau pour l'instant"}
             except (KeyError, ValueError, TypeError):
                 r = {"erreur": "Demande incomplète"}
-        return web.json_response({**voir_progres(), **r})
+        return web.json_response({**voir_progres(), "prof_la": await prof_installe(), "prof_taille": TAILLE_PROF, **r})
 
     async def concentration(request):
         r = {}
