@@ -74,8 +74,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2027.1.1.6"
-NOUVEAUTES = "Cœur 3D plus net : 45 000 particules fines, et des anneaux qui arrivent entiers."
+VERSION = "2027.1.1.7"
+NOUVEAUTES = "Micro du PC réparé : il ne reste plus figé après une panne, se relance tout seul et dit quand il n'entend rien."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -4089,10 +4089,12 @@ def veut_oreille_fine() -> bool:
 
 def whisper():
     global _whisper
+    if _whisper_info.get("secours") and time.time() > _whisper_info["secours"]:
+        _whisper_info["secours"], _whisper = 0, None
     if _whisper is None:
         from faster_whisper import WhisperModel
 
-        if load_settings().get("whisper_gpu") and not _jeu["actif"] and _precharger_cuda():
+        if load_settings().get("whisper_gpu") and not _jeu["actif"] and not _whisper_info.get("secours") and _precharger_cuda():
             choix = [WHISPER_MODEL]
             if veut_oreille_fine() and (fine := dossier_oreille_fine()):
                 choix.insert(0, fine)
@@ -4343,9 +4345,20 @@ def transcrire_telephone(path: str, langue: str = "fr") -> str:
 
 def _une_ecoute(path: str, vocabulaire: str | None, langue: str, beam: int, vad: bool = True) -> tuple[str, float]:
     """(texte, assurance). Assurance : 0 = certain ; plus c'est bas, moins il est sûr."""
-    segments, _ = whisper().transcribe(path, language=langue, initial_prompt=vocabulaire, beam_size=beam,
-                                       vad_filter=vad, condition_on_previous_text=False)
-    segments = list(segments)
+    global _whisper
+    def ecouter() -> list:
+        return list(whisper().transcribe(path, language=langue, initial_prompt=vocabulaire, beam_size=beam,
+                                         vad_filter=vad, condition_on_previous_text=False)[0])
+    try:
+        segments = ecouter()
+    except Exception as exc:  # noqa: BLE001
+        if not _whisper_info["appareil"].startswith("carte"):
+            raise
+        # Souvent : plus de place sur la carte graphique. On écoute sur le processeur, et on réessaie la carte dans 10 minutes.
+        print(f"👂 Panne sur la carte graphique ({str(exc)[:120]}) : j'écoute sur le processeur pour l'instant.", flush=True)
+        _whisper_info["secours"] = time.time() + 600
+        _whisper = None
+        segments = ecouter()
     texte = " ".join(seg.text.strip() for seg in segments).strip()
     if not texte:
         return "", -9.0
@@ -6154,6 +6167,11 @@ async def fabriquer(demande: str, phrase: str = "", ident: int = 0, reparer: dic
             return False
         finally:
             _prof.update(actif="", etape="")
+            try:
+                async with httpx.AsyncClient(timeout=10) as client:
+                    await client.post(f"{OLLAMA}/api/generate", json={"model": MODELE_PROF, "keep_alive": 0})
+            except httpx.HTTPError:
+                pass
 
 
 def lancer_fabrique(demande: str, phrase: str = "", ident: int = 0, reparer: dict | None = None) -> None:
@@ -7092,13 +7110,27 @@ async function demarrerMicro() {
   rec.start(100);
 }
 
+/* Gardien du micro : le relance s'il s'arrête, et le dit quand il n'entend rien */
+let tNiveau = Date.now(), tSon = Date.now(), tEcoute = 0;
+setInterval(() => {
+  if (!ws || ws.readyState !== 1 || !flux) return; const piste = flux.getAudioTracks()[0], jeu = $('sous').textContent.startsWith('Mode jeu');
+  if (!piste || piste.readyState === 'ended') { flux = null; $('aide').textContent = 'Le micro a été débranché ou coupé. Je le relance.'; demarrerMicro().then(() => { if (flux) setTimeout(() => { if (etat === 'repos') changeEtat('repos'); }, 2500); }); return; }
+  if (piste.muted) { $('aide').textContent = 'Windows ou le navigateur coupe le micro. Vérifie le bouton muet du micro.'; return; }
+  if (Date.now() - tNiveau > 9000) { tNiveau = Date.now(); demarrerMicro(); return; }
+  tEcoute = etat === 'ecoute' ? tEcoute || Date.now() : 0;
+  if (jeu) $('aide').textContent = 'Mode jeu : le micro de cette page est en pause.';
+  else if (tEcoute && Date.now() - tEcoute > 4000 && tSon < tEcoute) $('aide').textContent = 'Aucun son ne sort de ce micro. Choisis-en un autre en haut à droite.';
+}, 2000);
+if (navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', listerMicros);
+
 function connecter() {
   ws = new WebSocket(`ws://${location.host}/ws`);
   ws.onopen = () => { $('sous').textContent = 'En ligne'; $('sous').classList.remove('coupe'); envoyer({ t: 'mains_libres', v: mainsLibres }); if (page) envoyer({ t: 'page', v: page }); demarrerMicro(); };
   ws.onclose = () => { $('sous').textContent = 'Reconnexion…'; $('sous').classList.add('coupe'); if (rec && rec.state !== 'inactive') rec.stop(); setTimeout(connecter, 2000); };
   ws.onmessage = e => { const m = JSON.parse(e.data);
     if (m.t === 'etat') changeEtat(m.v);
-    else if (m.t === 'niveau') { if (etat === 'ecoute' || etat === 'suivi' || etat === 'repos') corps.style.setProperty('--niveau', etat === 'repos' ? m.v * .3 : m.v); }
+    else if (m.t === 'relance') demarrerMicro();
+    else if (m.t === 'niveau') { tNiveau = Date.now(); if (m.v > 0) tSon = Date.now(); if (etat === 'ecoute' || etat === 'suivi' || etat === 'repos') corps.style.setProperty('--niveau', etat === 'repos' ? m.v * .3 : m.v); }
     else if (m.t === 'moi') bulle(m.texte, 'moi');
     else if (m.t === 'jarvis') bulle(m.texte, 'jarvis', m.suite);
     else if (m.t === 'erreur') bulle(m.texte, 'erreur');
@@ -9009,6 +9041,7 @@ class SessionMicro:
         self.suite = 0        # nombre de moments où on parle encore après le mot
         self.sourd = 0.0      # on ignore le micro un instant, le temps que « Oui patron ? » finisse de résonner
         self.taches: set = set()
+        self.relance = 0.0
 
     # --- flux audio ---
     async def demarrer_flux(self) -> None:
@@ -9032,6 +9065,9 @@ class SessionMicro:
 
     async def recevoir_audio(self, data: bytes) -> None:
         if self.ffmpeg is None or self.ffmpeg.returncode is not None:
+            if time.time() - self.relance > 5:   # le décodeur s'est arrêté : la page doit repartir son enregistrement
+                self.relance = time.time()
+                await self.envoyer({"t": "relance"})
             return
         try:
             self.ffmpeg.stdin.write(data)
@@ -9364,7 +9400,20 @@ class SessionMicro:
             pass
 
     async def lancer(self, coro) -> None:
-        t = asyncio.create_task(coro)
+        async def surveille() -> None:
+            try:
+                await coro
+            except Exception as exc:  # noqa: BLE001
+                # Une panne (carte graphique pleine, son illisible…) ne doit jamais laisser le micro figé.
+                print(f"🎤 Écoute interrompue : {exc!r}. Je me remets à écouter.", flush=True)
+                self.mode, self.doute, self.appel, self.parle, self.annuler = "veille", None, 0.0, False, False
+                try:
+                    await self.montrer("repos")
+                    await self.envoyer({"t": "erreur", "texte": "Petit problème pendant que je t'écoutais. Redis-moi ça."})
+                except Exception:  # noqa: BLE001
+                    pass
+
+        t = asyncio.create_task(surveille())
         self.taches.add(t)
         t.add_done_callback(self.taches.discard)
 
