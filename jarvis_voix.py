@@ -74,8 +74,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2027.1.1.4"
-NOUVEAUTES = "Le cœur 3D file en comète de particules libres, sans tube, quand tu ouvres une planète."
+VERSION = "2027.1.1.5"
+NOUVEAUTES = "Nouvelle comète : le cœur 3D file avec une traîne qui s'éteint, puis se referme sur un flash."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -6944,7 +6944,7 @@ PAGE = r"""<!doctype html>
   #reacteur { position:fixed; left:var(--cx, 50vw); top:var(--cy, 42vh); width:var(--cote, 380px); height:var(--cote, 380px); transform:translate(-50%, -50%); z-index:1; border:0; background:none; padding:0; border-radius:50%; -webkit-tap-highlight-color:transparent; }
   #coeur3d { position:fixed; inset:0; width:100%; height:100%; z-index:1; pointer-events:none; }
   .trois-d #reacteur svg, .trois-d #onde { display:none; }
-  .trois-d #reacteur::before { content:""; position:absolute; inset:8%; border-radius:50%; background:radial-gradient(circle, #9be9ff66, #2fb4e63d 22%, #1273a026 48%, transparent 70%); opacity:var(--lueur, 1); } .trois-d body.pense #reacteur::before { background:radial-gradient(circle, #ffe2a866, #ffb5473d 22%, #a0691226 48%, transparent 70%); }
+  .trois-d #reacteur::before { content:""; position:absolute; inset:8%; border-radius:50%; background:radial-gradient(circle, #9be9ff66, #2fb4e63d 22%, #1273a026 48%, transparent 70%); opacity:var(--lueur, 1); transform:scale(var(--flash, 1)); } .trois-d body.pense #reacteur::before { background:radial-gradient(circle, #ffe2a866, #ffb5473d 22%, #a0691226 48%, transparent 70%); }
   #reacteur.glisse { transition:left .85s cubic-bezier(.7,0,.2,1), top .85s cubic-bezier(.7,0,.2,1), width .85s cubic-bezier(.7,0,.2,1), height .85s cubic-bezier(.7,0,.2,1); }
   body[data-page] #reacteur { z-index:7; }
   #reacteur svg { position:absolute; inset:7%; width:86%; height:86%; overflow:visible; } #onde { position:absolute; inset:-7%; width:114%; height:114%; pointer-events:none; }
@@ -7257,16 +7257,19 @@ void main() {
   if (g.w < .72) b *= 1. + sin(b.x * 4. + t * 1.3) * sin(b.y * 5. - t * 1.1) * sin(b.z * 4.5 + t * .9) * (.09 + niv * .34) + niv * .1;
   else if (g.w < .86) b *= 1. + niv * .9 * g.y;
   b = ry(t * .35) * b; b += vec3(sin(b.y * 3.1 + t * .7 + g.x * 6.), sin(b.z * 2.7 + t * .77 + g.y * 6.), sin(b.x * 3.3 - t * .63 + g.z * 6.)) * .022;
-  // La comète : chaque grain part à son tour et suit sa propre courbe (pas de traînée en tube), puis la boule se reforme.
-  float q = dx((p - pow(g.x, 1.5) * .5) / .5), r = mix(rA, rB, q), s = max(0., sin(PI * q)), h = fract(g.x * 57.) * 2. - 1., k0 = sqrt(1. - h * h), an = g.y * 6.283 + q * 2.2 * (fract(g.z * 13.) - .3);
-  vec3 d = vec3(cos(an) * k0, h, sin(an) * k0), l = vec3(sin(d.y * 6.2 + t * 1.2 + g.x * 6.), sin(d.z * 5.4 + t * 1.3 + g.y * 6.), sin(d.x * 6.6 - t * 1.1 + g.z * 6.));
-  vec3 v = ry(incl.x) * rx(incl.y) * (b * r * (1. - s * .8) + d * rA * pow(s, .6) * (.3 + 2.1 * g.z) + l * rA * .16 * s);
+  // La comète : une tête brillante, une traîne qui s'ouvre et s'éteint, puis la boule se referme sur un flash.
+  float lag = pow(g.x, 1.9) * .3, l = lag / .3, X = (p - .01 - lag) / .57, q = dx(X), r = mix(rA, rB, q), s = max(0., sin(PI * q)), z = clamp((X - .78) / .42, 0., 1.), o = sin(PI * z) * (1. - z * .4);
+  float h = fract(g.x * 57.) * 2. - 1., k0 = sqrt(1. - h * h), an = g.y * 6.283, fl = exp(-pow((p - .87) / .04, 2.)) * .9, tete = s * (1. - smoothstep(0., .3, l));
+  vec3 d = vec3(cos(an) * k0, h, sin(an) * k0), w = vec3(sin(d.y * 6.2 + t * 1.6 + g.x * 6.), sin(d.z * 5.4 + t * 1.76 + g.y * 6.), sin(d.x * 6.6 - t * 1.44 + g.z * 6.));
+  b = ry((1. - z) * 3.6 * smoothstep(0., .3, X)) * b;
+  vec3 v = b * r * (1. - s * .84) * (1. + o * (.12 + g.z * .6)) + d * rA * s * pow(l, .75) * (.2 + 1.7 * pow(g.z, 1.3)) + w * rA * .1 * s;
+  v *= 1. + fl * .07; if (g.w > .86) v *= 1. + sin(PI * clamp((p - .84) / .16, 0., 1.)) * .85; v = ry(incl.x) * rx(incl.y) * v;
   float foc = max(ecran.x, ecran.y) * .9, ps = foc / max(foc - v.z, foc * .12); vec2 e = mix(A, B, q) + v.xy * ps;
   gl_Position = vec4(e.x / ecran.x * 2. - 1., 1. - e.y / ecran.y * 2., 0., 1.);
   float prof = clamp(.5 + v.z / (2. * max(r, 1.)), 0., 1.), gros = g.w > .86 ? 1.7 : (g.w > .72 ? 2.1 : 1.35 + g.y * 1.5);
-  gl_PointSize = clamp(gros * dpr * (1. + s * .35) * ps * (.8 + prof * .55) * (r < 110. ? .78 : 1.), 1., 20. * dpr);
-  vec3 cy = mix(vec3(.18, .72, 1.), vec3(1., .66, .2), ambre), cl = mix(vec3(.82, .96, 1.), vec3(1., .93, .78), ambre), k = mix(cy * .75, mix(cy, cl, .35 + g.y * .4), prof); if (g.w > .72 && g.w < .86) k = cl;
-  col = vec4(k, clamp((.3 + prof * .7) * (1. - s * .15) * (1. + niv * .35), 0., 1.)); }`;
+  gl_PointSize = clamp(gros * dpr * (1. + tete * .35 - s * l * .35) * ps * (.8 + prof * .55) * (r < 110. ? .78 : 1.), 1., 20. * dpr);
+  vec3 cy = mix(vec3(.18, .72, 1.), vec3(1., .66, .2), ambre), cl = mix(vec3(.82, .96, 1.), vec3(1., .93, .78), ambre), k = mix(cy * .75, mix(cy, cl, .35 + g.y * .4), prof); if (g.w > .72 && g.w < .86) k = cl; k = mix(k, vec3(.93, .99, 1.), clamp(fl * .75 + tete * .55, 0., 1.));
+  col = vec4(k, clamp((.3 + prof * .7) * (1. - s * min(1., l * 1.3) * .72) * (1. + tete * .5) * (1. + fl * .6) * (1. + niv * .35), 0., 1.)); }`;
 const PIXELS = 'precision mediump float; varying vec4 col; void main() { float a = smoothstep(.5, .06, length(gl_PointCoord - .5)) * col.a; gl_FragColor = vec4(col.rgb * a, a * .35); }', GRAINS = 18000;
 function preparer3d() {
   if (calme) return; const c = $('coeur3d'), gl = c.getContext('webgl', { alpha: true, antialias: false }); if (!gl) return;
@@ -7288,7 +7291,7 @@ function dessiner3d(dt) {
   const { gl, u, a, b } = C3, but = page ? 1 : 0, c = $('coeur3d');
   C3.p = but > C3.p ? Math.min(1, C3.p + dt / 2.3) : Math.max(0, C3.p - dt / 1.8); C3.t += dt * (etat === 'pense' ? 3 : 1 + lisse); C3.ambre += ((etat === 'pense' ? 1 : 0) - C3.ambre) * .12;
   C3.incl = C3.incl.map((v, i) => v + ((souris[0] < 0 ? 0 : i ? (souris[1] / H - .5) * -.5 : (souris[0] / W - .5) * .7) - v) * .06);
-  c.style.zIndex = page || C3.p > 0 ? 6 : 1; corps.style.setProperty('--lueur', Math.max(0, 1 - Math.sin(C3.p * Math.PI) * 3) * (.85 + lisse * .5));
+  c.style.zIndex = page || C3.p > 0 ? 6 : 1; const flash = Math.exp(-(((C3.p - .87) / .045) ** 2)); corps.style.setProperty('--lueur', Math.min(1, Math.max(0, 1 - Math.sin(C3.p * Math.PI) * 3) * (.85 + lisse * .5) + flash)); corps.style.setProperty('--flash', 1 + flash * .9);
   gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.uniform2f(u.ecran, W, H); gl.uniform2f(u.A, a[0], a[1]); gl.uniform2f(u.B, b[0], b[1]); gl.uniform2f(u.incl, ...C3.incl);
   for (const [n, v] of [['rA', a[2] * .31], ['rB', b[2] * .4], ['p', C3.p], ['t', C3.t], ['niv', lisse], ['dpr', c.width / W], ['ambre', C3.ambre]]) gl.uniform1f(u[n], v);
   gl.drawArrays(gl.POINTS, 0, GRAINS);
