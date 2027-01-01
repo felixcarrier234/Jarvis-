@@ -74,8 +74,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2026.12.29.2"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
-NOUVEAUTES = "Jarvis code ses propres fonctions. Le Prof, une deuxième IA, les teste, les corrige et lui apprend ses erreurs. Rien ne s'installe sans ton oui."
+VERSION = "2027.1.1.1"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Le cœur de Jarvis est maintenant en 3D sur le PC : des milliers de particules qui filent à leur place quand tu ouvres une planète."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -6942,6 +6942,9 @@ PAGE = r"""<!doctype html>
 
   /* Le cercle : au milieu, puis en haut à gauche quand une page est ouverte */
   #reacteur { position:fixed; left:var(--cx, 50vw); top:var(--cy, 42vh); width:var(--cote, 380px); height:var(--cote, 380px); transform:translate(-50%, -50%); z-index:1; border:0; background:none; padding:0; border-radius:50%; -webkit-tap-highlight-color:transparent; }
+  #coeur3d { position:fixed; inset:0; width:100%; height:100%; z-index:1; pointer-events:none; }
+  .trois-d #reacteur svg, .trois-d #onde { display:none; }
+  .trois-d #reacteur::before { content:""; position:absolute; inset:8%; border-radius:50%; background:radial-gradient(circle, #9be9ff66, #2fb4e63d 22%, #1273a026 48%, transparent 70%); opacity:var(--lueur, 1); } .trois-d body.pense #reacteur::before { background:radial-gradient(circle, #ffe2a866, #ffb5473d 22%, #a0691226 48%, transparent 70%); }
   #reacteur.glisse { transition:left .85s cubic-bezier(.7,0,.2,1), top .85s cubic-bezier(.7,0,.2,1), width .85s cubic-bezier(.7,0,.2,1), height .85s cubic-bezier(.7,0,.2,1); }
   body[data-page] #reacteur { z-index:7; }
   #reacteur svg { position:absolute; inset:7%; width:86%; height:86%; overflow:visible; } #onde { position:absolute; inset:-7%; width:114%; height:114%; pointer-events:none; }
@@ -6991,7 +6994,7 @@ PAGE = r"""<!doctype html>
   @media (max-width:1100px) { :root { --gauche:310px; } #pied { width:calc(100vw - 520px); } #contenu { left:calc(var(--gauche) + 50px); } #dock button { min-width:48px; font-size:0; gap:0; height:48px; } #details { padding-right:20px; } }
   @media (max-width:900px) { #dock { display:none; } #pied { width:min(640px, calc(100vw - 32px)); } }
   @media (max-width:760px) { header { left:16px; right:16px; } .etatPc, #choixMicro { display:none; } #dock { display:none; } .planete { width:88px; margin:-32px 0 0 -44px; } .planete i { width:60px; height:60px; } .planete b { font-size:13.5px; } .planete small { font-size:12px; }
-    #page { overflow:auto; } #contenu { left:0; padding:0 16px; bottom:46vh; top:70px; } #details { padding:0 0 20px; } body[data-page] #reacteur { opacity:0; pointer-events:none; } body[data-page] #pied { left:16px; right:16px; width:auto; top:auto; height:44vh; } }
+    #page { overflow:auto; } #contenu { left:0; padding:0 16px; bottom:46vh; top:70px; } #details { padding:0 0 20px; } body[data-page] #reacteur { opacity:0; pointer-events:none; } #coeur3d { transition:opacity .3s; } body[data-page] #coeur3d { opacity:0; } body[data-page] #pied { left:16px; right:16px; width:auto; top:auto; height:44vh; } }
 /*DYN_CSS*/
   #grille, #sujet { display:none; }
   .squelette { background:linear-gradient(90deg, #142536 25%, #20384d 50%, #142536 75%); background-size:200% 100%; }
@@ -7001,7 +7004,7 @@ PAGE = r"""<!doctype html>
   @media (prefers-reduced-motion: reduce) { .anneau, #coeur { animation:none !important; } #reacteur.glisse { transition:none; } }
 </style></head>
 <body class="repos">
-<canvas id="ciel" aria-hidden="true"></canvas>
+<canvas id="ciel" aria-hidden="true"></canvas><canvas id="coeur3d" aria-hidden="true"></canvas>
 <header>
   <div><h1 id="salut">Bonjour</h1><div id="date"></div></div>
   <div class="droiteHaut"><select class="pilule" id="choixMicro" aria-label="Micro à utiliser" hidden></select><div class="etatPc" id="sous" role="status">En ligne</div>
@@ -7147,13 +7150,14 @@ document.querySelectorAll('[data-aller]').forEach(b => b.addEventListener('click
 function valeur(k, t, alerte) { const b = planetes[k]; if (!b) return; b.querySelector('small').textContent = t || ''; b.classList.toggle('alerte', !!alerte); }
 
 /* ---------- Géométrie : tout dépend de la grandeur de la fenêtre ---------- */
+const C3 = { gl: null, p: 0, t: Math.random() * 50, a: [0, 0, 1], b: [0, 0, 1], ambre: 0, incl: [0, 0], u: {} };   // le cœur en 3D : trajet (0 = au milieu, 1 = dans son coin)
 let W = 0, H = 0, G = {}, page = '', occupe = false, temps = 0, zoom = 0, souris = [-1e4, -1e4];
 function mesurer() {
   W = innerWidth; H = innerHeight; const petit = W < 760, pied = 158, h = H - pied, s = corps.style;
   G = { cx: W / 2, cy: h / 2 + 10, rx: Math.min(W * (petit ? .37 : .43), 820), ry: h / 2 - (H < 780 ? 62 : 80), e: petit ? .95 : Math.max(.8, Math.min(1.12, (h / 2 - 80) / 285)) }; corps.dataset.bas = H < 780 ? 1 : 0;
-  const c = page ? Math.min(210, H * .25) : Math.min(h * (H < 780 ? .4 : .48), W * (petit ? .46 : .32), 470);
-  const g = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--gauche')) || 400;
-  s.setProperty('--cote', c + 'px'); s.setProperty('--cx', (page ? 34 + g / 2 : G.cx) + 'px'); s.setProperty('--cy', (page ? c / 2 + 34 : G.cy) + 'px');
+  const g = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--gauche')) || 400, coin = Math.min(210, H * .25);
+  C3.a = [G.cx, G.cy, Math.min(h * (H < 780 ? .4 : .48), W * (petit ? .46 : .32), 470)]; C3.b = [34 + g / 2, coin / 2 + 34, coin];
+  const [x, y, c] = page ? C3.b : C3.a; s.setProperty('--cote', c + 'px'); s.setProperty('--cx', x + 'px'); s.setProperty('--cy', y + 'px');
 }
 function placer() {
   const f = (k, i, r, dec) => { const a = (i + dec) / 6 * Math.PI * 2 + temps * .035, x = Math.cos(a) * G.rx * r, y = Math.sin(a) * G.ry * (r < 1 ? .66 : 1); planetes[k]._xy = [G.cx + x, G.cy + y]; planetes[k].style.transform = `translate(${G.cx + x}px, ${G.cy + y}px) scale(${G.e * (1 + .13 * Math.sin(a))})`; };
@@ -7235,7 +7239,8 @@ async function chargerInfos() {
 
 /* ---------- Dessin : étoiles, couronne du cercle, orbites ---------- */
 const onde = $('onde'), o2 = onde.getContext('2d'), ciel = $('ciel'), c2 = ciel.getContext('2d'), etoiles = Array.from({ length: 210 }, () => [Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * .95 + .05]); let lisse = 0, derniere = 0;
-function tailleOnde() { const d = Math.min(2, devicePixelRatio || 1); onde.width = onde.clientWidth * d; onde.height = onde.clientHeight * d; ciel.width = W * d; ciel.height = H * d; }
+function tailleOnde() { const d = Math.min(2, devicePixelRatio || 1); onde.width = onde.clientWidth * d; onde.height = onde.clientHeight * d; ciel.width = W * d; ciel.height = H * d;
+  if (C3.gl) { const e = Math.min(1.5, d), c = $('coeur3d'); c.width = W * e; c.height = H * e; C3.gl.viewport(0, 0, c.width, c.height); } }
 function dessinerCiel() {
   const w = ciel.width, h = ciel.height, d = w / W; c2.clearRect(0, 0, w, h);
   if (!page || occupe) { c2.lineWidth = d; c2.strokeStyle = `rgba(79,214,255,${occupe ? .04 : .13})`; for (const [x, y] of [[.59, .66], [1, 1]]) { c2.beginPath(); c2.ellipse(G.cx * d, G.cy * d, G.rx * x * d, G.ry * y * d, 0, 0, Math.PI * 2); c2.stroke(); } }
@@ -7243,19 +7248,63 @@ function dessinerCiel() {
   for (const s of etoiles) { const z0 = s[2]; s[2] -= calme ? 0 : .0004 + zoom * .016; if (s[2] < .05) s[2] = 1; if (s[2] > 1) s[2] = .06; const z1 = Math.abs(z0 - s[2]) > .5 ? s[2] : z0 + Math.abs(zoom) * .05, f = (z, a) => (a ? h : w) / 2 * (1 + s[a] / z * .55);
     c2.strokeStyle = `rgba(190,235,255,${(1 - s[2]) * .7})`; c2.lineWidth = (1.15 - s[2]) * 2.1 * d; c2.beginPath(); c2.moveTo(f(z1, 0), f(z1, 1)); c2.lineTo(f(s[2], 0) + .1, f(s[2], 1)); c2.stroke(); }
 }
+/* ---------- Le cœur : une boule de particules en 3D (WebGL). Sans carte graphique, on garde le cercle dessiné ---------- */
+const SOMMETS = `attribute vec3 base; attribute vec4 g; uniform vec2 ecran, A, B, incl; uniform float rA, rB, p, t, niv, dpr, ambre; varying vec4 col; const float PI = 3.14159265;
+mat3 ry(float a) { float c = cos(a), s = sin(a); return mat3(c, 0., -s, 0., 1., 0., s, 0., c); } mat3 rx(float a) { float c = cos(a), s = sin(a); return mat3(1., 0., 0., 0., c, s, 0., -s, c); }
+float dx(float x) { x = clamp(x, 0., 1.); return x * x * x * (x * (x * 6. - 15.) + 10.); }
+void main() {
+  vec3 b = base;
+  if (g.w < .72) b *= 1. + sin(b.x * 4. + t * 1.3) * sin(b.y * 5. - t * 1.1) * sin(b.z * 4.5 + t * .9) * (.09 + niv * .34) + niv * .1;
+  else if (g.w < .86) b *= 1. + niv * .9 * g.y;
+  b = ry(t * .35) * b; b += vec3(sin(b.y * 3.1 + t * .7 + g.x * 6.), sin(b.z * 2.7 + t * .77 + g.y * 6.), sin(b.x * 3.3 - t * .63 + g.z * 6.)) * .022;
+  float q = dx(p * 1.55 - g.x * .55), s = max(0., sin(PI * q)), an = q * 11. + g.y * 6.283, r = mix(rA, rB, q), ray = rA * (.1 + g.z * .34);   // la comète file tout droit
+  vec2 n = normalize(vec2(A.y - B.y, B.x - A.x) + .001); vec3 v = ry(incl.x) * rx(incl.y) * mix(b * r, vec3(n * cos(an) * ray, sin(an) * ray), pow(s, .7));
+  float foc = max(ecran.x, ecran.y) * .9, ps = foc / max(foc - v.z, foc * .12); vec2 e = mix(A, B, q) + v.xy * ps;
+  gl_Position = vec4(e.x / ecran.x * 2. - 1., 1. - e.y / ecran.y * 2., 0., 1.);
+  float prof = clamp(.5 + v.z / (2. * max(r, 1.)), 0., 1.), gros = g.w > .86 ? 1.7 : (g.w > .72 ? 2.1 : 1.35 + g.y * 1.5);
+  gl_PointSize = clamp(gros * dpr * (1. + s * .3) * ps * (.8 + prof * .55) * (r < 110. ? .78 : 1.), 1., 20. * dpr);
+  vec3 cy = mix(vec3(.18, .72, 1.), vec3(1., .66, .2), ambre), cl = mix(vec3(.82, .96, 1.), vec3(1., .93, .78), ambre), k = mix(cy * .75, mix(cy, cl, .35 + g.y * .4), prof); if (g.w > .72 && g.w < .86) k = cl;
+  col = vec4(k, clamp((.3 + prof * .7) * (1. - s * .35) * (1. + niv * .35), 0., 1.)); }`;
+const PIXELS = 'precision mediump float; varying vec4 col; void main() { float a = smoothstep(.5, .06, length(gl_PointCoord - .5)) * col.a; gl_FragColor = vec4(col.rgb * a, a * .35); }', GRAINS = 18000;
+function preparer3d() {
+  if (calme) return; const c = $('coeur3d'), gl = c.getContext('webgl', { alpha: true, antialias: false }); if (!gl) return;
+  try {
+    const pr = gl.createProgram(); for (const [t, x] of [[gl.VERTEX_SHADER, SOMMETS], [gl.FRAGMENT_SHADER, PIXELS]]) { const o = gl.createShader(t); gl.shaderSource(o, x); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); gl.attachShader(pr, o); }
+    gl.linkProgram(pr); if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr)); gl.useProgram(pr);
+    const base = new Float32Array(GRAINS * 3), g = new Float32Array(GRAINS * 4), R = Math.random;
+    for (let i = 0; i < GRAINS; i++) { const w = R(), a = R() * Math.PI * 2; let v;   // coquille, noyau et trois anneaux
+      if (w < .86) { const k = w < .72 ? .92 + R() * .08 : R() ** .9 * .4, y = 1 - 2 * R(), r = Math.sqrt(1 - y * y); v = [Math.cos(a) * r * k, y * k, Math.sin(a) * r * k]; }
+      else { const n = i % 3, r = [1.2, 1.33, 1.46][n] + (R() - .5) * .025, t = [.4, -.75, 1.25][n]; v = [Math.cos(a) * r, Math.sin(a) * r * Math.sin(t), Math.sin(a) * r * Math.cos(t)]; }
+      base.set(v, i * 3); g.set([R(), R(), R(), w], i * 4); }
+    for (const [n, d, t] of [['base', base, 3], ['g', g, 4]]) { gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, d, gl.STATIC_DRAW); const l = gl.getAttribLocation(pr, n); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, t, gl.FLOAT, false, 0, 0); }
+    for (const n of ['ecran', 'A', 'B', 'incl', 'rA', 'rB', 'p', 't', 'niv', 'dpr', 'ambre']) C3.u[n] = gl.getUniformLocation(pr, n);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); C3.gl = gl; document.documentElement.classList.add('trois-d');
+    c.addEventListener('webglcontextlost', () => { C3.gl = null; document.documentElement.classList.remove('trois-d'); tailleOnde(); });
+  } catch (e) { console.warn('Cœur 3D', e); }
+}
+function dessiner3d(dt) {
+  const { gl, u, a, b } = C3, but = page ? 1 : 0, c = $('coeur3d');
+  C3.p = but > C3.p ? Math.min(1, C3.p + dt / 1.15) : Math.max(0, C3.p - dt / .95); C3.t += dt * (etat === 'pense' ? 3 : 1 + lisse); C3.ambre += ((etat === 'pense' ? 1 : 0) - C3.ambre) * .12;
+  C3.incl = C3.incl.map((v, i) => v + ((souris[0] < 0 ? 0 : i ? (souris[1] / H - .5) * -.5 : (souris[0] / W - .5) * .7) - v) * .06);
+  c.style.zIndex = page || C3.p > 0 ? 6 : 1; corps.style.setProperty('--lueur', Math.max(0, 1 - Math.sin(C3.p * Math.PI) * 3) * (.85 + lisse * .5));
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.uniform2f(u.ecran, W, H); gl.uniform2f(u.A, a[0], a[1]); gl.uniform2f(u.B, b[0], b[1]); gl.uniform2f(u.incl, ...C3.incl);
+  for (const [n, v] of [['rA', a[2] * .31], ['rB', b[2] * .4], ['p', C3.p], ['t', C3.t], ['niv', lisse], ['dpr', c.width / W], ['ambre', C3.ambre]]) gl.uniform1f(u[n], v);
+  gl.drawArrays(gl.POINTS, 0, GRAINS);
+}
 function image(ms) {
   if (!calme) requestAnimationFrame(image);
-  if (document.hidden || ms - derniere < (occupe ? 0 : 30)) return; const dt = Math.min(80, ms - derniere) / 1000; derniere = ms;   // 30 images/s au repos : ménage la carte graphique
+  if (document.hidden || ms - derniere < (occupe || (C3.p > 0 && C3.p < 1) ? 0 : 30)) return; const dt = Math.min(80, ms - derniere) / 1000; derniere = ms;   // 30 images/s au repos : ménage la carte graphique
   if (!page && !occupe) { if (!pres() && !calme) temps += dt; placer(); }
   dessinerCiel();
   const L = onde.width, R = L / 2, t = ms / 1000, n = 120, rgb = etat === 'pense' ? '255,181,71' : etat === 'parle' ? '214,247,255' : '79,214,255';
-  const v = etat === 'parle' ? .4 + .35 * Math.abs(Math.sin(t * 7.3) * Math.sin(t * 3.1)) : etat === 'pense' ? .22 : Math.min(1, parseFloat(corps.style.getPropertyValue('--niveau')) || 0); lisse += (v - lisse) * .25;
+  const v = corps.classList.contains('reveil') ? 1 : etat === 'parle' ? .4 + .35 * Math.abs(Math.sin(t * 7.3) * Math.sin(t * 3.1)) : etat === 'pense' ? .22 : Math.min(1, parseFloat(corps.style.getPropertyValue('--niveau')) || 0); lisse += (v - lisse) * .25;
+  if (C3.gl) { dessiner3d(dt); return; }
   o2.setTransform(1, 0, 0, 1, 0, 0); o2.clearRect(0, 0, L, L); o2.translate(R, R); o2.lineCap = 'round'; o2.lineWidth = Math.max(1.5, L / 330);
   for (let i = 0; i < n; i++) { const a = i / n * Math.PI * 2 + t * .04, b = .5 + .5 * Math.sin(i * .55 + t * (etat === 'pense' ? 6 : 2.2)) * Math.sin(i * .21 - t * 1.3), l = R * (.012 + .03 * b * .35 + lisse * .085 * b);
     o2.strokeStyle = `rgba(${rgb},${(.22 + .5 * b * (.35 + lisse)).toFixed(3)})`; o2.beginPath(); o2.moveTo(Math.cos(a) * R * .885, Math.sin(a) * R * .885); o2.lineTo(Math.cos(a) * (R * .885 + l), Math.sin(a) * (R * .885 + l)); o2.stroke(); }
 }
 
-mesurer(); placer(); tailleOnde(); addEventListener('resize', () => { mesurer(); placer(); tailleOnde(); }); requestAnimationFrame(image);
+preparer3d(); mesurer(); placer(); tailleOnde(); addEventListener('resize', () => { mesurer(); placer(); tailleOnde(); }); requestAnimationFrame(image);
 
 brancherCartes(q => envoyer({ t: 'texte', v: q }));
 chargerInfos(); chargerOr(); setInterval(chargerInfos, 5 * 60 * 1000); setInterval(() => { if (!document.hidden) chargerOr(); }, 60 * 1000);
