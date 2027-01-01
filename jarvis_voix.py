@@ -74,8 +74,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2027.1.1.8"
-NOUVEAUTES = "Micro du PC réparé : il ne reste plus figé après une panne, se relance tout seul et dit quand il n'entend rien."
+VERSION = "2027.1.1.9"
+NOUVEAUTES = "Nouvel onglet Mental : 30 leçons de psychologie, de self-control et de confiance, à choisir dans une liste."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -2185,7 +2185,7 @@ async def gerer_alertes(q: str) -> str | None:
 
 SAUVEGARDES, ETAT_SAUVE = HOME / "sauvegardes", HOME / "sauvegarde.json"
 A_SAUVER = ("assistant.json", "rappels.json", "memoire.json", "listes.json", "trades.json", "lecons.json", "cours_trading.json",
-            "notifications.json", "alertes_or.json", "depenses.json", "habitudes.json", "progres.json")
+            "notifications.json", "alertes_or.json", "depenses.json", "habitudes.json", "progres.json", "mental.json")
 _SECRET = re.compile(r"pass|token|cle|secret|ics|key", re.I)
 
 
@@ -2644,6 +2644,170 @@ def lecon_terminee(suivante: bool = False, matiere: str = "code") -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Mental : psychologie, self-control, confiance. Une liste de leçons, dans l'ordre que tu veux.
+# ---------------------------------------------------------------------------
+
+COURS_MENTAL = {   # thème → (nom, leçons : titre, accroche, explication, exemple, à essayer, question, choix, bonne réponse, pourquoi)
+    "psycho": ("Psychologie", [
+        ("Tes pensées ne sont pas des faits", "Le point de départ de tout", "Une situation ne crée pas directement ton émotion. Entre les deux, il y a ce que tu te racontes. Ton cerveau produit des interprétations très vite, et elles ont l'air vraies même quand elles sont fausses.",
+         "Un ami ne répond pas à ton texto. « Il est fâché » te rend anxieux. « Il est au travail » te laisse calme. C'est le même texto sans réponse.", "Aujourd'hui, quand une émotion monte, complète cette phrase : « Je me raconte que… »",
+         "Entre la situation et l'émotion, il y a…", ["Le hasard", "Ton interprétation", "Les autres"], 1, "Tu ne choisis pas ta première pensée, mais tu peux la vérifier."),
+        ("Les pièges de ta pensée", "Quatre raccourcis qui te trompent", "Quand tu es stressé, ton cerveau simplifie. Les pièges fréquents : tout ou rien (« c'est parfait ou c'est nul »), lire dans les pensées, prévoir le pire, et généraliser à partir d'une seule fois (« toujours », « jamais »).",
+         "« J'ai raté mon appel, je suis toujours poche. » Un seul appel devient toute ta vie. Plus juste : « Cet appel-là a mal été. »", "Repère un « toujours » ou un « jamais » dans ta tête et remplace-le par les vrais faits.",
+         "« Je suis sûr qu'elle me trouve plate », c'est…", ["Lire dans les pensées", "Un fait", "De l'intuition fiable"], 0, "Tu devines ce qu'elle pense sans preuve."),
+        ("Le biais de confirmation", "Pourquoi on a toujours l'impression d'avoir raison", "On remarque et on retient surtout ce qui va dans le sens de ce qu'on croit déjà. Plus une idée compte pour toi, plus c'est fort. Le remède : chercher exprès ce qui te donnerait tort.",
+         "Tu penses que l'or va monter. Tu lis cinq articles d'accord avec toi et tu sautes celui qui dit le contraire.", "Prends une opinion à toi et trouve le meilleur argument contre elle.",
+         "Le meilleur remède est de…", ["Lire plus d'articles d'accord avec toi", "Chercher ce qui te contredit", "Demander à un ami qui pense pareil"], 1, "Une idée solide survit aux bons arguments contraires."),
+        ("La peur de perdre", "Perdre 20 $ fait plus mal que gagner 20 $ fait du bien", "En général, une perte pèse plus lourd qu'un gain du même montant. Ça pousse à garder une mauvaise décision trop longtemps, juste pour ne pas admettre la perte.",
+         "Tu finis un film plate parce que tu as payé ton billet. L'argent est parti de toute façon : il ne reste que ton temps à sauver.", "Demande-toi : « Si je n'avais rien investi là-dedans, est-ce que je commencerais aujourd'hui ? »",
+         "Tu continues un projet seulement parce que tu y as mis beaucoup d'argent. Le piège, c'est…", ["Les coûts déjà dépensés", "La paresse", "La malchance"], 0, "Ce qui est dépensé ne revient pas. Seule la suite compte."),
+        ("Comment naît une habitude", "Un signal, un geste, une récompense", "Une habitude s'installe quand un même geste suit toujours le même signal et rapporte quelque chose. Le nombre de jours varie beaucoup : quelques semaines pour un geste facile, plusieurs mois pour un plus dur. Le chiffre magique de 21 jours est un mythe.",
+         "Signal : ton café du matin. Geste : lire une page. Récompense : tu coches ta case. Après un bout de temps, le café te fait penser au livre.", "Accroche un petit geste à quelque chose que tu fais déjà : « Après ___, je fais ___. »",
+         "Pour créer une habitude, le plus utile est…", ["Attendre d'être motivé", "Un signal toujours pareil", "Commencer très gros"], 1, "La répétition dans le même contexte fait le travail, pas la motivation."),
+        ("Les deux motivations", "Par plaisir ou par pression", "Tu peux agir parce que ça t'intéresse, ou pour une récompense et une pression de l'extérieur. La première dure plus longtemps. Elle grandit avec trois choses : pouvoir choisir, sentir que tu t'améliores et te sentir lié à d'autres.",
+         "Apprendre à coder pour bâtir ton propre projet tient plus longtemps qu'apprendre parce que quelqu'un te l'a dit.", "Prends une tâche qui t'ennuie et change une chose que tu contrôles : l'heure, l'endroit ou la façon.",
+         "Qu'est-ce qui nourrit une motivation qui dure ?", ["La peur", "Pouvoir choisir et progresser", "Les récompenses seulement"], 1, "Le choix, le progrès et les liens la nourrissent."),
+        ("Vraiment écouter", "La base des bonnes relations", "Souvent, on écoute pour répondre. Écouter pour comprendre, c'est laisser finir, redire en tes mots, puis demander si c'est ça. Les gens s'ouvrent plus quand ils se sentent compris que quand on leur donne une solution.",
+         "« Ma journée a été horrible. » Au lieu de « T'as juste à changer de job », essaie : « Ça a l'air lourd. Qu'est-ce qui a été le pire ? »", "Dans ta prochaine conversation, pose deux questions avant de donner ton avis.",
+         "Quelqu'un te raconte un problème. Tu commences par…", ["Donner une solution", "Montrer que tu as compris", "Raconter le tien"], 1, "Si la personne veut une solution, elle va te le dire, ou tu peux lui demander."),
+        ("Le langage du corps", "Ce qu'il dit, et ce qu'il ne dit pas", "Le visage, la voix et la posture donnent des indices, mais aucun geste n'a un sens garanti. Croiser les bras peut vouloir dire fermé, ou juste avoir froid. Même les experts détectent mal les mensonges à l'œil. Regarde plutôt les changements par rapport à l'habitude de la personne.",
+         "Un ami bavard devient silencieux quand tu parles d'argent. Le changement est un indice. La réponse, c'est de lui demander.", "Remarque un changement chez quelqu'un et vérifie doucement : « Tu as l'air songeur, ça va ? »",
+         "Quelqu'un évite ton regard. Ça prouve…", ["Qu'il ment", "Qu'il s'ennuie", "Rien à soi seul"], 2, "La gêne, la fatigue ou la culture peuvent tout aussi bien l'expliquer."),
+        ("Reconnaître la manipulation", "Pour te protéger", "Certains jouent sur des réflexes normaux : l'urgence (« juste aujourd'hui »), la culpabilité, la flatterie, ou un petit oui qui en amène un gros. Le signal d'alarme : on t'empêche de prendre ton temps ou d'en parler à quelqu'un.",
+         "« Dépose maintenant, l'offre finit dans 10 minutes, et n'en parle à personne. » Urgence et secret ensemble : tu arrêtes là.", "Garde cette phrase prête : « Je prends toujours une nuit avant de décider. »",
+         "Le meilleur réflexe devant une pression urgente, c'est…", ["Décider vite", "Prendre du temps et en parler", "Te fâcher"], 1, "Une bonne offre survit à une nuit de sommeil."),
+        ("Le stress, ami ou ennemi", "Un peu aide, trop longtemps use", "Le stress prépare ton corps à agir : cœur plus rapide, attention plus vive. Par petites doses, il aide. Le problème, c'est quand il ne redescend jamais. Le sommeil, le mouvement et parler à quelqu'un sont parmi les meilleurs moyens de récupérer.",
+         "Avant une présentation, ton cœur bat vite. Tu peux te dire « je panique » ou « mon corps se prépare ». La deuxième façon aide souvent à mieux faire.", "Choisis une chose ce soir qui fait redescendre la pression : marcher, te coucher plus tôt ou appeler quelqu'un.",
+         "Quand le stress devient-il surtout nuisible ?", ["Dès qu'il apparaît", "Quand il ne redescend jamais", "Seulement au travail"], 1, "Le corps a besoin de retours au calme."),
+    ]),
+    "controle": ("Self-control", [
+        ("La pause de 10 secondes", "L'outil le plus simple", "Une émotion forte pousse à agir tout de suite. Si tu mets un petit délai entre l'envie et le geste, tu redonnes la place à la partie de toi qui réfléchit. Le but n'est pas de ne rien sentir, c'est de choisir ta réponse.",
+         "Tu reçois un message qui te choque. Tu poses le cell, tu respires lentement trois fois, puis tu décides si tu réponds maintenant ou ce soir.", "Aujourd'hui, prends trois respirations lentes avant de répondre à un message qui t'énerve.",
+         "À quoi sert la pause ?", ["À cacher ton émotion", "À choisir ta réponse", "À gagner la chicane"], 1, "L'émotion a le droit d'être là. C'est le geste que tu choisis."),
+        ("Ne compte pas sur ta volonté", "Change le décor à la place", "Les gens qui ont l'air d'avoir beaucoup de volonté s'organisent surtout pour être moins souvent tentés. Rends la mauvaise option plus compliquée et la bonne plus facile.",
+         "Ton cell te distrait. Le laisser dans une autre pièce marche mieux que de te promettre de ne pas le regarder.", "Ajoute 20 secondes d'effort à une mauvaise habitude : sors l'appli de ton écran d'accueil, par exemple.",
+         "La stratégie la plus efficace, c'est…", ["Résister plus fort", "Éviter la tentation d'avance", "Te punir"], 1, "La tentation que tu ne vois pas ne te coûte rien."),
+        ("Le plan « si… alors… »", "Décider d'avance", "Décide à l'avance quoi faire dans un moment précis. Quand le moment arrive, tu n'as plus à réfléchir. C'est une des techniques les mieux appuyées par la recherche.",
+         "« Si j'ai le goût de scroller au lit, alors je branche mon cell dans la cuisine. » « Si je perds deux trades, alors je ferme la plateforme. »", "Écris un plan « si… alors… » pour ton plus gros piège de la semaine.",
+         "Lequel est un bon plan ?", ["« Je vais faire attention »", "« Si je rentre du travail, alors je mets mes souliers pour marcher »", "« Je vais être meilleur »"], 1, "Il nomme un moment précis et un geste précis."),
+        ("Surfer sur l'envie", "Une envie monte, puis redescend", "Une envie ressemble à une vague. Si tu l'observes sans lui obéir, elle finit souvent par baisser toute seule, parfois en quelques minutes. Te battre contre elle la garde au centre de ton attention.",
+         "Tu veux t'acheter quelque chose à minuit. Tu remarques : « J'ai une envie, elle est dans mon ventre, elle est à 7 sur 10. » Dix minutes plus tard, elle est à 4.", "À ta prochaine envie, donne-lui une note sur 10, attends 10 minutes et note-la de nouveau.",
+         "Face à une envie, essaie de…", ["Lui obéir vite", "L'observer jusqu'à ce qu'elle baisse", "Faire semblant qu'elle n'existe pas"], 1, "La remarquer sans agir te montre qu'elle passe."),
+        ("Gérer la colère", "Redescendre, puis parler", "La colère signale souvent qu'une limite a été dépassée. Le message peut être juste, même si la réaction est trop forte. Se défouler en criant ou en frappant un coussin a tendance à l'entretenir. Baisser l'activation du corps marche mieux.",
+         "« Je suis trop fâché pour bien en parler. Je vais marcher 20 minutes et je reviens. » Puis tu reviens vraiment.", "Trouve ton premier signe de colère : mâchoire serrée, chaleur, voix plus forte. C'est ton signal de pause.",
+         "Qu'est-ce qui aide le plus à faire baisser la colère ?", ["Crier un bon coup", "Calmer ton corps", "Repasser la scène dans ta tête"], 1, "Crier et ruminer gardent le corps en alerte."),
+        ("Vaincre la procrastination", "C'est une émotion, pas de la paresse", "On repousse souvent pour éviter un malaise : ennui, peur de rater, tâche floue. Alors rends le début ridiculement petit et clair. Une fois parti, continuer est beaucoup plus facile.",
+         "« Faire mon site » est flou et lourd. « Ouvrir le fichier et écrire le titre » prend deux minutes.", "Prends la tâche que tu évites et fais seulement les deux premières minutes, maintenant.",
+         "La meilleure première étape est…", ["Petite et précise", "Grosse pour avancer vite", "D'attendre la motivation"], 0, "L'action amène souvent la motivation, pas l'inverse."),
+        ("Protéger ton attention", "Faire une seule chose à la fois", "Ton cerveau ne fait pas deux tâches exigeantes en même temps : il saute de l'une à l'autre, et chaque saut coûte du temps. Des blocs courts, sans notifications, donnent plus que de longues heures interrompues.",
+         "25 minutes cell fermé, 5 minutes de pause. Tu peux dire à Jarvis : « 25 minutes de travail. »", "Fais un seul bloc de 25 minutes aujourd'hui, notifications coupées.",
+         "Faire deux tâches exigeantes en même temps, c'est…", ["Plus rapide", "Sauter de l'une à l'autre en perdant du temps", "Impossible à éviter"], 1, "On a l'impression d'aller vite, mais on fait plus d'erreurs."),
+        ("Le sommeil, ton carburant", "Fatigué, tu te contrôles moins", "Quand tu manques de sommeil, tu réagis plus fort et tu cherches plus les plaisirs faciles. La plupart des adultes ont besoin de 7 heures ou plus. Te lever à la même heure chaque jour est un des meilleurs points de départ.",
+         "Après une nuit de 4 heures, le même commentaire qui te faisait rire te met en colère.", "Choisis une heure de lever et garde-la trois jours de suite, même en congé.",
+         "Une bonne règle quand tu es brûlé :", ["Prendre les grosses décisions vite", "Remettre les grosses décisions à demain", "Boire plus de café et foncer"], 1, "Ton jugement sera meilleur après une nuit."),
+        ("Quand tu craques", "Un écart n'efface pas tout", "Après un écart, on se dit souvent « tant qu'à y être, aussi bien lâcher ». C'est cette pensée qui fait le plus de dégâts, pas l'écart. Être dur avec toi n'aide pas : ceux qui se parlent avec bienveillance recommencent plus facilement.",
+         "Tu as manqué un jour d'entraînement. La règle simple : ne jamais en manquer deux de suite.", "Pense à un écart récent et décide seulement du prochain petit geste.",
+         "Tu as brisé ta série. Le mieux, c'est…", ["Recommencer lundi prochain", "Reprendre au prochain moment possible", "Te punir"], 1, "Plus le retour est rapide, moins l'écart compte."),
+        ("Ce que tu contrôles", "Arrêter de gaspiller ton énergie", "Dans chaque problème, sépare ce qui dépend de toi (tes gestes, ta préparation, tes mots) de ce qui n'en dépend pas (le passé, la météo, l'opinion des autres). Mets ton énergie dans la première colonne.",
+         "Tu ne contrôles pas si un client dit oui. Tu contrôles le nombre d'appels, ta préparation et ta politesse.", "Prends un souci, trace deux colonnes, et fais une chose de la colonne « je contrôle ».",
+         "Lequel dépend de toi ?", ["La réponse du client", "Ta préparation", "Le prix de l'or"], 1, "Le résultat ne t'appartient pas au complet. L'effort, oui."),
+    ]),
+    "confiance": ("Confiance", [
+        ("La confiance vient après", "Agir d'abord, la sentir ensuite", "On pense souvent qu'il faut se sentir prêt pour agir. C'est plutôt l'inverse : tu agis avec un peu de peur, tu vois que tu survis, et la confiance grandit. Elle se bâtit avec des preuves.",
+         "Ton premier appel à un client est stressant. Le vingtième, beaucoup moins. Entre les deux, tu n'es pas devenu une autre personne : tu as accumulé des preuves.", "Fais aujourd'hui une petite chose qui te gêne un peu.",
+         "Comment se bâtit surtout la confiance ?", ["En attendant d'être prêt", "En accumulant des preuves par l'action", "En se répétant qu'on est le meilleur"], 1, "Chaque petite réussite devient une preuve."),
+        ("Confiance ou arrogance", "Tu n'as pas à écraser personne", "La confiance dit : « Je peux apprendre et m'arranger. » L'arrogance dit : « Je suis meilleur que toi. » Quelqu'un de solide peut dire « je ne sais pas » ou « j'ai eu tort » sans s'effondrer.",
+         "« Bonne question, je ne le sais pas. Je vérifie et je te reviens demain. » Ça inspire plus confiance qu'une réponse inventée.", "Dis « je ne sais pas » une fois cette semaine, sans te justifier.",
+         "Quel signe montre une vraie confiance ?", ["Avoir toujours raison", "Pouvoir admettre une erreur", "Parler le plus fort"], 1, "Tu n'as rien à protéger quand ta valeur ne dépend pas d'avoir raison."),
+        ("Ta petite voix intérieure", "Parle-toi comme à un ami", "La façon dont tu te parles influence ce que tu oses. Le but n'est pas de te mentir avec des phrases trop belles. C'est d'être juste : ferme, mais pas cruel.",
+         "« Je suis un idiot » devient « Je me suis trompé, et je sais quoi changer ». La deuxième phrase te donne quelque chose à faire.", "Attrape une phrase dure envers toi et réécris-la comme si tu parlais à un bon ami.",
+         "Quelle phrase t'aide le plus ?", ["« Je suis le meilleur au monde »", "« Je suis nul »", "« C'était raté, voici ce que je change »"], 2, "Elle est honnête et elle mène à une action."),
+        ("Le courage par petites marches", "L'escalier plutôt que le saut", "Éviter ce qui te fait peur soulage tout de suite, mais garde la peur en vie. Classe tes peurs de la plus facile à la plus dure et monte une marche à la fois. Reste assez longtemps pour voir que tu es capable.",
+         "Peur de parler en public : 1) poser une question à un ami, 2) parler dans un petit groupe, 3) dire quelques mots en réunion, 4) faire une présentation.", "Écris un escalier de quatre marches pour une peur à toi, et monte la première.",
+         "Que fait l'évitement à long terme ?", ["Il garde la peur en vie", "Il guérit la peur", "Rien"], 0, "Tu n'as jamais l'occasion d'apprendre que tu en étais capable."),
+        ("Dire non sans te sentir coupable", "Une limite claire et polie", "Dire oui à tout, c'est souvent dire non à toi. Un bon non est court, poli et sans dix excuses. Plus tu te justifies, plus tu ouvres la porte à la négociation.",
+         "« Merci d'avoir pensé à moi, mais je ne peux pas cette fois-ci. » Et tu t'arrêtes là.", "Dis un petit non aujourd'hui, ou au moins : « Je te reviens là-dessus demain. »",
+         "Le meilleur non est…", ["Long et plein d'excuses", "Court et poli", "Un oui que tu regrettes"], 1, "Un non clair respecte les deux personnes."),
+        ("T'affirmer sans attaquer", "Dire ce que tu veux, calmement", "Il y a trois façons de réagir : t'écraser, attaquer ou t'affirmer. T'affirmer, c'est nommer le fait, ce que ça te fait, et ce que tu demandes. Parle avec « je » plutôt que « tu ».",
+         "« Quand tu arrives 30 minutes en retard sans avertir, je me sens mis de côté. J'aimerais que tu m'écrives. » Compare avec : « T'es jamais à l'heure ! »", "Prépare une phrase sur ce modèle : « Quand…, je me sens…, j'aimerais… »",
+         "Laquelle est affirmée ?", ["« Laisse faire, c'est pas grave »", "« T'es égoïste »", "« J'aimerais qu'on décide ensemble »"], 2, "Elle dit ce que tu veux sans t'écraser ni attaquer."),
+        ("Arrêter de te comparer", "Tu vois leur vitrine, pas leur cuisine", "Sur les réseaux, tu compares ta vie complète aux meilleurs moments des autres. Ça fausse tout. La comparaison la plus utile, c'est avec toi il y a trois mois.",
+         "Un gars montre son gros gain en trading. Il ne montre pas ses pertes, ni ce qu'il vend derrière.", "Note trois choses que tu sais faire aujourd'hui et que tu ne savais pas faire il y a six mois.",
+         "La comparaison la plus utile est avec…", ["Les influenceurs", "Toi il y a quelques mois", "Ton voisin"], 1, "C'est la seule où tu connais toute l'histoire."),
+        ("Parler à des inconnus", "La gêne se pratique", "On surestime à quel point les autres nous remarquent et nous jugent : ils sont surtout occupés à penser à eux. Une bonne conversation tient moins à être intéressant qu'à être intéressé.",
+         "« Ça fait longtemps que tu travailles ici ? » Puis tu rebondis sur la réponse au lieu de préparer ta prochaine phrase.", "Dis une phrase de plus que d'habitude à quelqu'un : un caissier, un collègue ou un voisin.",
+         "Pour une bonne conversation, le plus utile est…", ["Avoir des histoires incroyables", "T'intéresser à l'autre", "Parler sans arrêt"], 1, "Les gens aiment ceux qui s'intéressent vraiment à eux."),
+        ("Bien prendre un échec", "Une information, pas un verdict", "Un échec dit quelque chose sur ta méthode, à ce moment-là. Pas sur ta valeur. Après chaque échec, pose trois questions : qu'est-ce qui a marché, qu'est-ce qui a raté, qu'est-ce que je change la prochaine fois ?",
+         "Dix clients disent non. Peut-être que l'offre est floue. Tu changes ta première phrase et tu en appelles dix autres.", "Reprends un échec récent et réponds aux trois questions, une ligne chacune.",
+         "Un échec te renseigne surtout sur…", ["Ta valeur comme personne", "Ta méthode de cette fois-là", "Ton avenir"], 1, "Une méthode, ça se change."),
+        ("Tenir parole envers toi", "De petites promesses gardées", "Chaque fois que tu fais ce que tu t'étais promis, tu te fais un peu plus confiance. Chaque promesse brisée fait l'inverse. Alors promets-toi moins de choses, et plus petites, mais tiens-les.",
+         "« Je m'entraîne une heure par jour » tient quatre jours. « Je fais 10 minutes après le souper » tient des mois.", "Fais-toi une seule promesse pour demain, si petite que tu es presque certain de la tenir.",
+         "Quelle promesse bâtit le plus ta confiance ?", ["Une énorme, pour te motiver", "Une petite que tu tiens", "Plusieurs en même temps"], 1, "C'est la promesse tenue qui compte, pas sa grosseur."),
+    ]),
+}
+
+MENTAL_ETAT = HOME / "mental.json"   # {faits: ["psycho:0"], ouverte: "psycho:0"}
+_mental_voulu: dict = {"id": "", "t": 0.0}   # la leçon demandée à la voix : la page l'ouvre en arrivant
+Q_COURS_MENTAL = re.compile(r"^(?:ok |hey )?(?:jarvis\W+)?(?:(?:peux tu|tu peux|je veux|j'aimerais)\s+)?(?:m')?(?:ouvre|montre|donne|lis|apprends?|apprendre|enseigne|commence|choisis|va a|parle)(?: moi)?\s+"
+                            r"(?P<cours>(?:la |le |une |un |ma |mon )?(?:lecon|cours) (?:sur |de |d'|du )?)?(?P<x>.{3,80}?)\W*$")
+
+
+def lecon_mentale(ident: str) -> dict | None:
+    theme, _, n = ident.partition(":")
+    if theme not in COURS_MENTAL or not n.isdigit() or int(n) >= len(COURS_MENTAL[theme][1]):
+        return None
+    titre, accroche, texte, exemple, essai, question, choix, bon, reponse = COURS_MENTAL[theme][1][int(n)]
+    k = (int(n) * 2 + len(theme)) % 3   # la bonne réponse n'est pas toujours à la même place
+    return {"id": ident, "theme": theme, "n": int(n) + 1, "titre": titre, "accroche": accroche, "texte": texte, "exemple": exemple, "essai": essai,
+            "question": question, "choix": choix[k:] + choix[:k], "bon": (bon - k) % 3, "reponse": reponse}
+
+
+def voir_mental() -> dict:
+    voulu = _mental_voulu["id"] if time.time() - _mental_voulu["t"] < 20 else ""
+    _mental_voulu["id"] = ""
+    return {"themes": [{"id": k, "nom": nom, "lecons": [lecon_mentale(f"{k}:{i}") for i in range(len(l))]} for k, (nom, l) in COURS_MENTAL.items()],
+            "faits": _load(MENTAL_ETAT, {}).get("faits", []), "ouvrir": voulu}
+
+
+def agir_mental(b: dict) -> None:
+    e, ident = _load(MENTAL_ETAT, {}), str(b.get("id") or "")
+    if ident and not lecon_mentale(ident):
+        return
+    faits = [x for x in e.get("faits", []) if x != ident]
+    if b.get("action") == "fait":
+        e["faits"] = [*faits, ident]
+    elif b.get("action") == "refaire":
+        e["faits"] = faits
+    elif b.get("action") == "ouverte":   # pour que Jarvis sache de quoi on parle
+        e["ouverte"] = ident
+    _save(MENTAL_ETAT, e)
+
+
+def cours_demande(q: str) -> dict | None:
+    """« Donne-moi la leçon sur la procrastination » → la leçon. Sans le mot « leçon », il faut le titre presque au complet."""
+    m = Q_COURS_MENTAL.match(re.sub(r"\s+", " ", _sans_accents(q.lower()).replace("’", "'").replace("-", " ")).strip())
+    if not m:
+        return None
+    vides = {"avec", "sans", "pour", "dans", "plus", "moins", "faire", "etre", "cette", "trop", "bien", "chose", "trading"}
+    def mots(t: str) -> set:
+        return {w.rstrip("s") for w in _simple(t).split() if len(w) > 3 and w not in vides}
+    voulus, mieux = mots(m.group("x")), (0.0, None)
+    for k, (_, lecons) in COURS_MENTAL.items():
+        for i, l in enumerate(lecons):
+            titre = mots(l[0])
+            commun = len(voulus & titre) + 0.4 * len(voulus & (mots(l[1]) - titre))
+            score = commun / max(1, len(voulus)) if m.group("cours") else (commun / max(1, len(titre)) if voulus <= titre | mots(l[1]) else 0)
+            if score > mieux[0]:
+                mieux = (score, f"{k}:{i}")
+    return lecon_mentale(mieux[1]) if mieux[0] >= (0.4 if m.group("cours") else 0.99) else None
+
+
+def vouloir_lecon(l: dict) -> str:
+    _mental_voulu.update(id=l["id"], t=time.time())
+    return f"{l['titre']}. {l['texte']}"
+
+
+# ---------------------------------------------------------------------------
 # Photo d'un papier : l'IA locale le lit ; la photo n'est ni gardée ni envoyée sur Internet
 # ---------------------------------------------------------------------------
 
@@ -2724,7 +2888,8 @@ ONGLETS_PC = {   # nom dit → onglet de la page du PC
     "trading": "trading", "trades?": "trading", "journal de trading": "trading", "agenda": "agenda", "calendrier": "agenda", "courriels?": "courriels", "e?mails?": "courriels",
     "meteo": "meteo", "rappels?": "rappels", "listes?": "listes", "(?:liste d')?epicerie": "listes", "taches": "listes", "depenses?": "depenses", "argent": "depenses", "budget": "depenses",
     "habitudes?": "habitudes", "nouvelles": "nouvelles", "actualites?": "nouvelles", "lecons?": "lecon", "cours(?: de trading)?": "lecon", "canadiens?": "hockey", "hockey": "hockey",
-    "photos": "photos", "focus": "focus", "concentration": "focus", "traducteur": "traduire", "traduction": "traduire", "papiers?": "papier", "reglages?": "reglages", "parametres": "reglages", "messages": "messages", "progres": "progres", "ameliorations": "progres"}
+    "photos": "photos", "focus": "focus", "concentration": "focus", "traducteur": "traduire", "traduction": "traduire", "papiers?": "papier", "reglages?": "reglages", "parametres": "reglages", "messages": "messages", "progres": "progres", "ameliorations": "progres",
+    "mental": "mental", "psychologie": "mental", "psycho": "mental", "self control": "mental", "confiance(?: en moi)?": "mental", "developpement personnel": "mental"}
 Q_ONGLET = re.compile(r"^(?:ok |hey )?(?:jarvis\W+)?(?:(?:peux tu|tu peux)\s+)?(?:m')?(?:ouvre|ouvrir|affiche|zoome?(?: sur| dans)?|va (?:sur|dans|a|voir)|amene moi (?:a|dans|sur)|montre(?: moi)?)\s+"
                       r"(?:(?:l'onglet|la page|l'ecran)\s+)?(?:de\s+|des\s+|du\s+)?(?:mon |ma |mes |le |la |les |l')?(?P<quoi>" + "|".join(f"(?:{k})" for k in ONGLETS_PC) + r")(?: svp| stp)?\W*$")
 Q_RECULE = re.compile(r"^(?:ok )?(?:jarvis\W+)?(?:recule|reviens(?: en arriere| a l'accueil)?|retourne? (?:a l'accueil|en arriere)|retour(?: a l'accueil)?|ferme (?:la page|l'onglet|ca)|accueil)\W*$")
@@ -2755,6 +2920,10 @@ def contexte_onglet(page: str) -> str:
             donnees = gerer_habitudes("Mes habitudes") or ""
         elif page == "listes":
             donnees = " ; ".join(f"{k} : {', '.join(v) or 'vide'}" for k, v in listes().items())
+        elif page == "mental":
+            l = lecon_mentale(_load(MENTAL_ETAT, {}).get("ouverte", ""))
+            donnees = (f"la leçon ouverte, « {l['titre']} ». {l['texte']} Exemple : {l['exemple']} À essayer : {l['essai']}" if l
+                       else "la liste de ses leçons de psychologie, de self-control et de confiance.")
         elif page == "lecon":
             d = lecon_du_jour("trading")
             donnees = f"{d['titre']}. {d['texte']}"
@@ -2774,6 +2943,10 @@ def ecran_telephone(q: str) -> tuple[str, str] | None:
         return "reglages", "C'est dans les réglages, sous « Reconnaître ma voix »."
     if Q_TRADUCTEUR.search(a):
         return "traduire", "Le traducteur est ouvert."
+    if l := cours_demande(q):
+        return "mental", vouloir_lecon(l)
+    if onglet_demande(q) == "mental":
+        return "mental", "Voici tes leçons. Choisis celle que tu veux."
     if re.search(r"\b(?:cours|lecon) (?:du jour|de trading)\b|\bapprends?[- ]moi (?:a trader|le trading)\b"
                  r"|^(?:jarvis\W+)?(?:donne|montre|lis|fais|ouvre|commence)(?:[- ]moi)? (?:mon|un|le|le prochain) cours\W*$", a):
         d = lecon_du_jour("trading")
@@ -6281,7 +6454,7 @@ async def commandes(question: str) -> str | None:
     if Q_CONSEILS.search(_sans_accents(question).replace("’", "'")):
         return await tous_les_conseils()
     if e := ecran_telephone(question):
-        return e[1] if e[0].startswith("lecon") else "Demande-le-moi sur ton cell : ça se passe là-bas."
+        return e[1] if e[0].startswith(("lecon", "mental")) else "Demande-le-moi sur ton cell : ça se passe là-bas."
     if Q_MAJ.match(question):
         d = await faire_maj(delai=12)
         return "La mise à jour est installée. Je redémarre et je reviens dans une minute." if d["ok"] else d["erreur"]
@@ -7026,7 +7199,7 @@ PAGE = r"""<!doctype html>
 <header>
   <div><h1 id="salut">Bonjour</h1><div id="date"></div></div>
   <div class="droiteHaut"><select class="pilule" id="choixMicro" aria-label="Micro à utiliser" hidden></select><div class="etatPc" id="sous" role="status">En ligne</div>
-    <button class="rondBouton" data-aller="progres" title="Progrès" aria-label="Progrès de Jarvis"><i data-i="progres"></i></button><button class="rondBouton" data-aller="messages" aria-label="Messages de Jarvis"><i data-i="cloche"></i></button><b id="heure">--:--</b></div>
+    <button class="rondBouton" data-aller="photos" title="Photos" aria-label="Photos"><i data-i="photo"></i></button><button class="rondBouton" data-aller="progres" title="Progrès" aria-label="Progrès de Jarvis"><i data-i="progres"></i></button><button class="rondBouton" data-aller="messages" aria-label="Messages de Jarvis"><i data-i="cloche"></i></button><b id="heure">--:--</b></div>
 </header>
 <button id="reacteur" aria-label="Parler à Jarvis (ou le faire taire s'il parle)"><canvas id="onde" aria-hidden="true"></canvas>
 <svg viewBox="0 0 400 400" aria-hidden="true">
@@ -7170,6 +7343,7 @@ const ONGLETS = {
   habitudes:{ n:'Habitudes', i:'coche', ecran:1, dit:'Voilà tes habitudes. Tu en as fait une ?', idees:['Mes habitudes'] },
   nouvelles:{ n:'Nouvelles', i:'journal', carte:'cNouvelles', q:'Quelles sont les nouvelles ?', photos:'auto', idees:["Quoi de neuf sur l'or ?"] },
   lecon:{ n:'Leçon', i:'livre', ecran:1, dit:'Voilà ta leçon. Si quelque chose n\'est pas clair, demande-moi.', idees:['Explique-moi ça plus simplement', 'Donne-moi un exemple'] },
+  mental:{ n:'Mental', i:'tete', ecran:1, dit:'Choisis la leçon que tu veux, on peut en parler ensemble.', idees:['Explique-moi ça autrement', 'Donne-moi un exemple avec ma vie', 'Par quelle leçon je commence ?'] },
   hockey:{ n:'Canadiens', i:'hockey', carte:'cHockey', q:"C'est quoi le résultat du Canadien ?", photos:'Canadiens de Montréal', idees:['C\'est quand le prochain match ?'] },
   photos:{ n:'Photos', i:'photo', carte:'', dit:'De quoi tu veux voir des photos ?', idees:['Montre-moi des photos de Montréal'] },
   focus:{ n:'Focus', i:'cible', ecran:1, dit:'Combien de temps tu veux travailler ?', idees:['45 minutes de travail', '25 minutes de travail'] },
@@ -7178,7 +7352,7 @@ const ONGLETS = {
   reglages:{ n:'Réglages', i:'regler', ecran:1, dit:'Voilà mes réglages.', idees:['Mets-toi à jour'] },
   progres:{ n:'Progrès', i:'progres', ecran:1, dit:'Voilà ce que j\'ai appris, et mes idées. Rien ne change sans ton oui.', idees:['Tes idées d\'amélioration'] },
   messages:{ n:'Messages', i:'cloche', ecran:1, dit:'Voilà ce que je t\'ai envoyé.', idees:[] } };
-const DEDANS = ['trading', 'agenda', 'courriels', 'meteo', 'rappels', 'listes'], DEHORS = ['depenses', 'habitudes', 'nouvelles', 'lecon', 'hockey', 'photos'], planetes = {};
+const DEDANS = ['trading', 'agenda', 'courriels', 'meteo', 'rappels', 'listes'], DEHORS = ['depenses', 'habitudes', 'nouvelles', 'lecon', 'hockey', 'mental'], planetes = {};
 [...DEDANS, ...DEHORS].forEach((k, n) => { const b = document.createElement('button'); b.className = 'planete'; b.innerHTML = `<i>${dessin(ICONES[ONGLETS[k].i])}</i><b>${ONGLETS[k].n}</b><small></small>`; b.onclick = () => aller(k); $('cam').appendChild(b); planetes[k] = b;
   if (!calme) b.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 500, delay: 100 + n * 60, fill: 'backwards' }); });
 document.querySelectorAll('[data-aller]').forEach(b => b.addEventListener('click', () => aller(b.dataset.aller)));
@@ -7195,8 +7369,8 @@ function mesurer() {
   const [x, y, c] = page ? C3.b : C3.a; s.setProperty('--cote', c + 'px'); s.setProperty('--cx', x + 'px'); s.setProperty('--cy', y + 'px');
 }
 function placer() {
-  const f = (k, i, r, dec) => { const a = (i + dec) / 6 * Math.PI * 2 + temps * .035, x = Math.cos(a) * G.rx * r, y = Math.sin(a) * G.ry * (r < 1 ? .66 : 1); planetes[k]._xy = [G.cx + x, G.cy + y]; planetes[k].style.transform = `translate(${G.cx + x}px, ${G.cy + y}px) scale(${G.e * (1 + .13 * Math.sin(a))})`; };
-  DEDANS.forEach((k, i) => f(k, i, .59, 0)); DEHORS.forEach((k, i) => f(k, i, 1, .5));
+  const f = (k, i, r, dec, nb) => { const a = (i + dec) / nb * Math.PI * 2 + temps * .035, x = Math.cos(a) * G.rx * r, y = Math.sin(a) * G.ry * (r < 1 ? .66 : 1); planetes[k]._xy = [G.cx + x, G.cy + y]; planetes[k].style.transform = `translate(${G.cx + x}px, ${G.cy + y}px) scale(${G.e * (1 + .13 * Math.sin(a))})`; };
+  DEDANS.forEach((k, i) => f(k, i, .59, 0, 6)); DEHORS.forEach((k, i) => f(k, i, 1, .5, 6));
 }
 addEventListener('pointermove', e => { souris = [e.clientX, e.clientY]; });
 const pres = () => Object.values(planetes).some(b => Math.hypot(b._xy[0] - souris[0], b._xy[1] - souris[1]) < 110) || $('cam').contains(document.activeElement);   // on s'arrête pour laisser cliquer
@@ -7223,7 +7397,7 @@ function remplir(k, o) {
 }
 async function aller(k, o) {
   if (k && !ONGLETS[k]) return; if (occupe) { suivante = [k, o]; return; }
-  if (k === page) { if (o && o.photos) chercherPhotos(o.photos); return; }
+  if (k === page) { if (o && o.photos) chercherPhotos(o.photos); else if (k === 'mental' && cadre) try { cadre.contentWindow.allerEcran(k); } catch (e) {} return; }
   occupe = true; const x = ONGLETS[k]; envoyer({ t: 'page', v: k });
   if (!k) await sortir();
   else if (page) { page = k; sujetOuvert = x.ecran ? null : k; remplir(k, o); if (!calme) $('contenu').animate([{ opacity: 0, transform: 'scale(.94)' }, { opacity: 1, transform: 'none' }], { duration: 320, easing: 'ease-out' }); annoncer(x, o); }
@@ -7373,6 +7547,9 @@ PAGE_AUTO = r"""<!doctype html>
 <meta name="theme-color" content="#03070f">
 <title>Jarvis</title>
 <style>
+  .nRetour { border:0; background:none; color:var(--cyan); min-height:44px; padding:0; font-size:16px; } .nRetour::before { content:'‹'; font-size:24px; margin-right:8px; vertical-align:-2px; }
+  .nNo { flex:none; width:34px; height:34px; border-radius:50%; display:grid; place-items:center; background:var(--panel2, #162433); color:var(--muted); font-size:14.5px; font-variant-numeric:tabular-nums; } .nNo.fait { background:#0f3d2e; color:var(--vert); }
+  #nLecons .rang { justify-content:flex-start; gap:14px; text-align:left; } #nLecons .rang span { flex:1; }
   .gX { flex:none; width:44px; height:44px; border:0; border-radius:50%; background:none; color:var(--muted); font-size:16px; }
   :root { --bg:#060b12; --text:#e6f3f9; --muted:#93acba; --cyan:#4fd6ff; --amber:#ffb547; --red:#ff7b7b; --vert:#4fe0a0;
           --white:#ffffff; --panel:#0f1a26; --panel2:#162433; --line:#1d2f40; --nav:84px; }
@@ -7510,6 +7687,7 @@ PAGE_AUTO = r"""<!doctype html>
     <button class="dyn" data-vue="char"><i data-i="lieu"></i>Mon char</button>
     <button class="dyn" data-vue="traduire"><i data-i="langue"></i>Traduire</button>
     <button class="dyn" data-vue="lecon"><i data-i="livre"></i>Leçon</button>
+    <button class="dyn" data-vue="mental"><i data-i="tete"></i>Mental</button>
     <button class="dyn" data-vue="depenses"><i data-i="argent"></i>Dépenses</button>
     <button class="dyn" data-vue="habitudes"><i data-i="coche"></i>Habitudes</button>
     <button class="dyn" data-vue="progres"><i data-i="progres"></i>Progrès</button>
@@ -7678,6 +7856,26 @@ PAGE_AUTO = r"""<!doctype html>
   <div class="sous" id="leNote" style="font-size:13.5px">Pour apprendre seulement : ce ne sont pas des conseils d'investissement. Les exemples sont inventés.</div>
 </main>
 
+<main id="vMental" class="vue" hidden>
+  <div id="mtListe">
+    <div class="entete"><div><h1>Mental</h1><div class="sous" id="nSous"></div></div></div>
+    <div class="segments" id="nThemes" style="grid-template-columns:repeat(3,1fr)"></div>
+    <div class="bloc" id="nLecons"></div>
+    <div class="sous" style="font-size:13.5px">Pour apprendre, pas pour remplacer un professionnel. Si ça ne va pas, parlez-en à quelqu'un : au Québec, Info-Social répond jour et nuit au 811.</div>
+  </div>
+  <div id="nLecon" hidden>
+    <button class="nRetour dyn" id="nRetour">Toutes les leçons</button>
+    <div class="entete"><div><h1 id="nTitre"></h1><div class="sous" id="nNum"></div></div></div>
+    <div class="bloc texte"><p id="mtTexte"></p></div>
+    <h2>Exemple</h2><div class="bloc texte"><p id="nExemple"></p></div>
+    <h2>À essayer</h2><div class="bloc texte"><p id="nEssai"></p></div>
+    <h2>Petite question</h2><div class="bloc texte"><p id="nQuestion"></p><div class="choixQ" id="nChoix"></div><p id="nReponse" hidden style="color:var(--vert);margin-top:12px"></p></div>
+    <button class="grandBouton dyn" id="nFini">J'ai compris</button>
+    <button class="grandBouton second dyn" id="nPlus">Explique-moi autrement</button>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><button class="grandBouton second dyn" id="nAvant">Précédente</button><button class="grandBouton second dyn" id="nApres">Suivante</button></div>
+  </div>
+</main>
+
 <main id="vMessages" class="vue" hidden>
   <div class="entete"><h1>Messages</h1></div>
   <div class="bloc texte" id="nInvite" hidden><p id="nTexte"></p><button class="grandBouton dyn" id="nActiver">Activer les notifications</button>
@@ -7766,7 +7964,7 @@ PAGE_AUTO = r"""<!doctype html>
 <div id="toast" role="status"></div>
 </div>
 <script>
-const ICONES = { progres:'M12 3v4M12 17v4M3 12h4M17 12h4M12 8.500l1.200 2.300 2.300 1.200-2.300 1.200L12 15.500l-1.200-2.300L8.500 12l2.300-1.200z', argent:'M12 4v16M16 7.500C15 6 9 5.500 9 9s7 2 7 6-6 3.500-8 1.500', coche:'M4 5h16v14H4zM8 12l3 3 5-6', cible:'M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', oeil:'M3 12s3.500-6 9-6 9 6 9 6-3.500 6-9 6-9-6-9-6zM12 14.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z', cloche:'M6 17V11a6 6 0 0 1 12 0v6l1.500 2h-15zM10 21h4', courbe:'M4 19h16M5 15l4-5 4 3 6-8M15 5h4v4', papier:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6', lieu:'M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z', langue:'M4 6h9M8.5 4v2M11 6c-1 4-3.500 6-6.500 7.500M6 9c1 2 3 3.500 5 4.500M12.500 20l4-9 4 9M14 17h5', livre:'M12 6c-2-1.500-5-2-8-2v14c3 0 6 .5 8 2 2-1.500 5-2 8-2V4c-3 0-6 .5-8 2zM12 6v14', accueil:'M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z', bulle:'M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z',
+const ICONES = { tete:'M9 21v-3H7a2 2 0 0 1-2-2v-2.500L3.500 12 5 9.500a7 7 0 1 1 11.500 5.800V21M9 9.500a2 2 0 0 1 3.500-1.300A2 2 0 0 1 14 11.500a2 2 0 0 1-2 1.500v1.500', progres:'M12 3v4M12 17v4M3 12h4M17 12h4M12 8.500l1.200 2.300 2.300 1.200-2.300 1.200L12 15.500l-1.200-2.300L8.500 12l2.300-1.200z', argent:'M12 4v16M16 7.500C15 6 9 5.500 9 9s7 2 7 6-6 3.500-8 1.500', coche:'M4 5h16v14H4zM8 12l3 3 5-6', cible:'M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z', oeil:'M3 12s3.500-6 9-6 9 6 9 6-3.500 6-9 6-9-6-9-6zM12 14.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z', cloche:'M6 17V11a6 6 0 0 1 12 0v6l1.500 2h-15zM10 21h4', courbe:'M4 19h16M5 15l4-5 4 3 6-8M15 5h4v4', papier:'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6', lieu:'M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11zM12 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z', langue:'M4 6h9M8.5 4v2M11 6c-1 4-3.500 6-6.500 7.500M6 9c1 2 3 3.500 5 4.500M12.500 20l4-9 4 9M14 17h5', livre:'M12 6c-2-1.500-5-2-8-2v14c3 0 6 .5 8 2 2-1.500 5-2 8-2V4c-3 0-6 .5-8 2zM12 6v14', accueil:'M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z', bulle:'M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z',
   photo:'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM3 16l5-5 5 5 3-3 5 5M16 9h.01', regler:'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
   micro:'M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3zM6 11a6 6 0 0 0 12 0M12 17v4', auto:'M5 11l2-5h10l2 5M4 11h16v6H4zM6 17v2M18 17v2M7.5 14h.01M16.5 14h.01', pc:'M4 5h16v11H4zM9 20h6M12 16v4',
   recap:'M7 4h10v16H7zM10 8h4M10 12h4M10 16h2', stop:'M7 7h10v10H7z', croix:'M6 6l12 12M18 6L6 18', cadenas:'M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3', note:'M9 18V6l10-2v12M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM19 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z',
@@ -7900,7 +8098,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) setT
 /* ---------- Menu ---------- */
 // La page d'un sujet doit s'ouvrir depuis n'importe quel onglet, pas seulement l'accueil.
 ['balayage', 'sujet', 'visionneuse'].forEach(i => $('appli').appendChild($(i)));
-const vues = { accueil:'vAccueil', discussion:'vDiscussion', listes:'vListes', pc:'vPc', reglages:'vReglages', trading:'vTrading', papier:'vPapier', char:'vChar', traduire:'vTraduire', lecon:'vLecon', messages:'vMessages', depenses:'vDepenses', habitudes:'vHabitudes', progres:'vProgres', focus:'vFocus', plan:'vPlan' };
+const vues = { accueil:'vAccueil', discussion:'vDiscussion', listes:'vListes', pc:'vPc', reglages:'vReglages', trading:'vTrading', papier:'vPapier', char:'vChar', traduire:'vTraduire', lecon:'vLecon', messages:'vMessages', depenses:'vDepenses', habitudes:'vHabitudes', progres:'vProgres', mental:'vMental', focus:'vFocus', plan:'vPlan' };
 const ouvertures = {};   // ce qu'il faut charger en ouvrant une vue
 function montrer(v) {
   if (v === 'photos') { if (!sujetOuvert || sujetOuvert !== 'photos') { ouvrirSujet({ id: '', titre: 'Photos' }); sujetOuvert = 'photos'; } }
@@ -8229,6 +8427,25 @@ function dessinerHab(d) { if (d.erreur) toast(d.erreur); const l = d.habitudes, 
     r.querySelector('.rond').onclick = () => agirHab({ action:'cocher', id:h.id, oui:!h.fait }); let pret = 0; r.querySelector('.sup').onclick = () => { if (Date.now() - pret > 4000) { pret = Date.now(); toast('Touchez encore pour supprimer cette habitude'); return; } agirHab({ action:'supprimer', id:h.id }); }; z.appendChild(r); }); }
 async function agirHab(b) { try { const d = await poster('/habitudes', b); dessinerHab(d); return !d.erreur; } catch (e) { toast('Le PC ne répond pas'); return false; } }
 $('hForm').onsubmit = async e => { e.preventDefault(); const j = [...document.querySelectorAll('#hJours [aria-pressed=true]')].map(b => Number(b.dataset.j)); if (!j.length) { toast('Choisissez au moins un jour'); return; } if (await agirHab({ action:'ajouter', nom:$('hNom').value, heure:$('hHeure').value, jours:j })) { $('hNom').value = $('hHeure').value = ''; document.activeElement.blur(); } };
+
+/* ---------- Mental : une liste, on choisit sa leçon ---------- */
+let nDonnees = null, nTheme = garde('jarvis-mental') || 'psycho', nOuverte = null;
+const nTrouver = id => nDonnees.themes.flatMap(t => t.lecons).find(l => l.id === id), nFait = id => nDonnees.faits.includes(id);
+ouvertures.mental = async () => { try { const avant = nDonnees; nDonnees = await lire('/mental'); if (nDonnees.ouvrir) ouvrirLecon(nDonnees.ouvrir); else if (!avant || !nOuverte) listeLecons(); } catch (e) { toast('Le PC ne répond pas'); } };
+function agirMental(action, id) { poster('/mental', { action, id }).then(d => { nDonnees.faits = d.faits; if (!nOuverte) listeLecons(); }).catch(() => toast('Le PC ne répond pas')); }
+function listeLecons() { nOuverte = null; $('nLecon').hidden = true; $('mtListe').hidden = false; const t = nDonnees.themes.find(x => x.id === nTheme) || nDonnees.themes[0], total = nDonnees.themes.reduce((n, x) => n + x.lecons.length, 0);
+  $('nSous').textContent = nDonnees.faits.length ? `${nDonnees.faits.length} leçon${nDonnees.faits.length > 1 ? 's' : ''} sur ${total}` : 'Choisissez la leçon que vous voulez';
+  $('nThemes').innerHTML = nDonnees.themes.map(x => `<button data-t="${x.id}" aria-pressed="${x === t}">${esc(x.nom)}</button>`).join('');
+  $('nLecons').innerHTML = t.lecons.map(l => `<button class="rang" data-l="${l.id}"><b class="nNo${nFait(l.id) ? ' fait' : ''}">${nFait(l.id) ? '✓' : l.n}</b><span>${esc(l.titre)}<small>${esc(l.accroche)}</small></span></button>`).join(''); }
+function ouvrirLecon(id) { const l = nTrouver(id); if (!l) return; const t = nDonnees.themes.find(x => x.id === l.theme), i = t.lecons.indexOf(l); nOuverte = l; nTheme = l.theme; garde('jarvis-mental', nTheme); $('mtListe').hidden = true; $('nLecon').hidden = false; $('defile').scrollTop = 0; agirMental('ouverte', id);
+  $('nTitre').textContent = l.titre; $('nNum').textContent = `${t.nom}, leçon ${l.n} sur ${t.lecons.length}`; $('mtTexte').textContent = l.texte; $('nExemple').textContent = l.exemple; $('nEssai').textContent = l.essai; $('nQuestion').textContent = l.question; $('nReponse').hidden = true;
+  $('nChoix').innerHTML = ''; l.choix.forEach((c, k) => { const b = document.createElement('button'); b.textContent = c; b.onclick = () => { const bon = k === l.bon; b.className = bon ? 'bon' : 'faux'; if (!bon) { b.disabled = true; toast('Pas tout à fait. Essayez encore !'); return; } $('nChoix').querySelectorAll('button').forEach(x => x.disabled = true); $('nReponse').textContent = 'Bravo ! ' + l.reponse; $('nReponse').hidden = false; }; $('nChoix').appendChild(b); });
+  $('nFini').textContent = nFait(id) ? 'Terminée, la remettre à faire' : 'J\'ai compris'; $('nFini').classList.toggle('second', nFait(id)); $('nAvant').disabled = !i; $('nApres').disabled = i === t.lecons.length - 1; $('nAvant').onclick = () => ouvrirLecon(t.lecons[i - 1].id); $('nApres').onclick = () => ouvrirLecon(t.lecons[i + 1].id); }
+$('nThemes').onclick = e => { const b = e.target.closest('[data-t]'); if (b) { nTheme = b.dataset.t; garde('jarvis-mental', nTheme); listeLecons(); } };
+$('nLecons').onclick = e => { const b = e.target.closest('[data-l]'); if (b) ouvrirLecon(b.dataset.l); };
+$('nRetour').onclick = () => { agirMental('ouverte', ''); listeLecons(); $('defile').scrollTop = 0; };
+$('nFini').onclick = () => { const id = nOuverte.id, deja = nFait(id); agirMental(deja ? 'refaire' : 'fait', id); nDonnees.faits = deja ? nDonnees.faits.filter(x => x !== id) : [...nDonnees.faits, id]; if (!deja) toast('Bravo, une de plus !'); listeLecons(); $('defile').scrollTop = 0; };
+$('nPlus').onclick = () => { const l = nOuverte; if (ECRAN && parent !== window && parent.envoyer) { parent.envoyer({ t:'texte', v:'Explique-moi cette leçon autrement, avec un autre exemple.' }); return; } if (etat === 'repos') { montrer('discussion'); demander(`Explique-moi autrement cette notion, simplement, avec un autre exemple de la vie de tous les jours : « ${l.titre} ». ${l.texte}`); } };
 
 /* ---------- Progrès ---------- */
 let gDonnees = null, gSuivi = 0;
@@ -9347,7 +9564,10 @@ class SessionMicro:
         reveiller()
         await diffuser({"t": "moi", "texte": question})
         question = raccourci(question)
-        onglet = onglet_demande(question)
+        onglet, lecon_voulue = onglet_demande(question), cours_demande(question)
+        if onglet is None and lecon_voulue:
+            vouloir_lecon(lecon_voulue)
+            onglet = "mental"
         if onglet is not None and (onglet or self.page):
             noter(question, True)
             await self.envoyer({"t": "aller", "v": onglet})   # la caméra plonge dedans (ou recule)
@@ -10417,7 +10637,7 @@ def build_web_app():
     from aiohttp import web
 
     allowed_hosts = {f"localhost:{WEB_PORT}", f"127.0.0.1:{WEB_PORT}", f"[::1]:{WEB_PORT}"}
-    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire", "/notifs", "/icone.png", "/sw.js", "/manifest.webmanifest", "/mavoix", "/ecoute", "/monnom", "/alertes", "/sauvegarde", "/depenses", "/habitudes", "/progres", "/concentration", "/personnalite", "/argent-lien", "/plan", "/oreille"}
+    pages_auto = {"/auto", "/parler", "/ecrire", "/recap", "/infos", "/parler-flux", "/ecrire-flux", "/routine", "/photos", "/reveil", "/or", "/liste", "/pc", "/maj", "/voix", "/ia", "/trades", "/lecon", "/papier", "/agenda", "/traduire", "/notifs", "/icone.png", "/sw.js", "/manifest.webmanifest", "/mavoix", "/ecoute", "/monnom", "/alertes", "/sauvegarde", "/depenses", "/habitudes", "/progres", "/mental", "/concentration", "/personnalite", "/argent-lien", "/plan", "/oreille"}
 
     @web.middleware
     async def securite(request, handler):
@@ -10748,6 +10968,11 @@ def build_web_app():
             b = await request.json()
             return web.json_response(lecon_terminee(bool(b.get("suivante")), str(b.get("matiere"))))
         return web.json_response(lecon_du_jour(request.query.get("matiere", "code")))
+
+    async def mental(request):
+        if request.method == "POST":
+            agir_mental(await request.json())
+        return web.json_response(voir_mental())
 
     async def notifs(request):
         """Messages de Jarvis, abonnement aux notifications et arrêt de Telegram."""
@@ -11324,7 +11549,7 @@ def build_web_app():
                     web.get("/notifs", notifs), web.post("/notifs", notifs), web.get("/icone.png", fichier_appli), web.get("/sw.js", fichier_appli),
                     web.get("/manifest.webmanifest", fichier_appli), web.get("/mavoix", ma_voix), web.post("/mavoix", ma_voix), web.post("/papier", papier), web.post("/agenda", agenda_ajout), web.post("/traduire", traduction), web.get("/ws", ws_handler), web.get("/ecoute", ecoute_telephone), web.get("/monnom", mon_nom), web.post("/monnom", mon_nom),
                     web.get("/alertes", alertes), web.post("/alertes", alertes), web.get("/sauvegarde", sauvegarde), web.post("/sauvegarde", sauvegarde), web.post("/argent", argent), web.get("/plan", plan), web.post("/plan", plan), web.get("/argent-lien", argent_lien), web.post("/argent-lien", argent_lien),
-                    *[f(u, h) for u, h in (("/oreille", oreille), ("/depenses", depenses), ("/habitudes", habitudes), ("/progres", page_progres), ("/concentration", concentration), ("/personnalite", personnalite)) for f in (web.get, web.post)]])
+                    *[f(u, h) for u, h in (("/oreille", oreille), ("/depenses", depenses), ("/habitudes", habitudes), ("/progres", page_progres), ("/mental", mental), ("/concentration", concentration), ("/personnalite", personnalite)) for f in (web.get, web.post)]])
     return app
 
 
