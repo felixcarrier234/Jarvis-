@@ -74,8 +74,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2027.1.1.5"
-NOUVEAUTES = "Nouvelle comète : le cœur 3D file avec une traîne qui s'éteint, puis se referme sur un flash."
+VERSION = "2027.1.1.6"
+NOUVEAUTES = "Cœur 3D plus net : 45 000 particules fines, et des anneaux qui arrivent entiers."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -7150,7 +7150,7 @@ document.querySelectorAll('[data-aller]').forEach(b => b.addEventListener('click
 function valeur(k, t, alerte) { const b = planetes[k]; if (!b) return; b.querySelector('small').textContent = t || ''; b.classList.toggle('alerte', !!alerte); }
 
 /* ---------- Géométrie : tout dépend de la grandeur de la fenêtre ---------- */
-const C3 = { gl: null, p: 0, t: Math.random() * 50, a: [0, 0, 1], b: [0, 0, 1], ambre: 0, incl: [0, 0], u: {} };   // le cœur en 3D : trajet (0 = au milieu, 1 = dans son coin)
+const C3 = { gl: null, cran: 0, lent: 0, avant: 0, p: 0, t: Math.random() * 50, a: [0, 0, 1], b: [0, 0, 1], ambre: 0, incl: [0, 0], u: {} };   // le cœur en 3D : trajet (0 = au milieu, 1 = dans son coin)
 let W = 0, H = 0, G = {}, page = '', occupe = false, temps = 0, zoom = 0, souris = [-1e4, -1e4];
 function mesurer() {
   W = innerWidth; H = innerHeight; const petit = W < 760, pied = 158, h = H - pied, s = corps.style;
@@ -7240,7 +7240,7 @@ async function chargerInfos() {
 /* ---------- Dessin : étoiles, couronne du cercle, orbites ---------- */
 const onde = $('onde'), o2 = onde.getContext('2d'), ciel = $('ciel'), c2 = ciel.getContext('2d'), etoiles = Array.from({ length: 210 }, () => [Math.random() * 2 - 1, Math.random() * 2 - 1, Math.random() * .95 + .05]); let lisse = 0, derniere = 0;
 function tailleOnde() { const d = Math.min(2, devicePixelRatio || 1); onde.width = onde.clientWidth * d; onde.height = onde.clientHeight * d; ciel.width = W * d; ciel.height = H * d;
-  if (C3.gl) { const e = Math.min(1.5, d), c = $('coeur3d'); c.width = W * e; c.height = H * e; C3.gl.viewport(0, 0, c.width, c.height); } }
+  if (C3.gl) { const e = [Math.min(2, Math.max(1.5, devicePixelRatio || 1)), 1.25, 1][C3.cran], c = $('coeur3d'); c.width = W * e; c.height = H * e; C3.gl.viewport(0, 0, c.width, c.height); } }
 function dessinerCiel() {
   const w = ciel.width, h = ciel.height, d = w / W; c2.clearRect(0, 0, w, h);
   if (!page || occupe) { c2.lineWidth = d; c2.strokeStyle = `rgba(79,214,255,${occupe ? .04 : .13})`; for (const [x, y] of [[.59, .66], [1, 1]]) { c2.beginPath(); c2.ellipse(G.cx * d, G.cy * d, G.rx * x * d, G.ry * y * d, 0, 0, Math.PI * 2); c2.stroke(); } }
@@ -7256,30 +7256,33 @@ void main() {
   vec3 b = base;
   if (g.w < .72) b *= 1. + sin(b.x * 4. + t * 1.3) * sin(b.y * 5. - t * 1.1) * sin(b.z * 4.5 + t * .9) * (.09 + niv * .34) + niv * .1;
   else if (g.w < .86) b *= 1. + niv * .9 * g.y;
-  b = ry(t * .35) * b; b += vec3(sin(b.y * 3.1 + t * .7 + g.x * 6.), sin(b.z * 2.7 + t * .77 + g.y * 6.), sin(b.x * 3.3 - t * .63 + g.z * 6.)) * .022;
+  b = ry(t * .35) * b; if (g.w > .86) b *= 1. + niv * .1; else b += vec3(sin(b.y * 3.1 + t * .7 + g.x * 6.), sin(b.z * 2.7 + t * .77 + g.y * 6.), sin(b.x * 3.3 - t * .63 + g.z * 6.)) * .022;
   // La comète : une tête brillante, une traîne qui s'ouvre et s'éteint, puis la boule se referme sur un flash.
   float lag = pow(g.x, 1.9) * .3, l = lag / .3, X = (p - .01 - lag) / .57, q = dx(X), r = mix(rA, rB, q), s = max(0., sin(PI * q)), z = clamp((X - .78) / .42, 0., 1.), o = sin(PI * z) * (1. - z * .4);
   float h = fract(g.x * 57.) * 2. - 1., k0 = sqrt(1. - h * h), an = g.y * 6.283, fl = exp(-pow((p - .87) / .04, 2.)) * .9, tete = s * (1. - smoothstep(0., .3, l));
   vec3 d = vec3(cos(an) * k0, h, sin(an) * k0), w = vec3(sin(d.y * 6.2 + t * 1.6 + g.x * 6.), sin(d.z * 5.4 + t * 1.76 + g.y * 6.), sin(d.x * 6.6 - t * 1.44 + g.z * 6.));
   b = ry((1. - z) * 3.6 * smoothstep(0., .3, X)) * b;
   vec3 v = b * r * (1. - s * .84) * (1. + o * (.12 + g.z * .6)) + d * rA * s * pow(l, .75) * (.2 + 1.7 * pow(g.z, 1.3)) + w * rA * .1 * s;
-  v *= 1. + fl * .07; if (g.w > .86) v *= 1. + sin(PI * clamp((p - .84) / .16, 0., 1.)) * .85; v = ry(incl.x) * rx(incl.y) * v;
+  v *= 1. + fl * .07; float voile = 1.;
+  if (g.w > .86) {   // les anneaux ne voyagent pas : ils s'effacent au départ et réapparaissent entiers à l'arrivée
+    q = step(.5, p); r = mix(rA, rB, q); voile = q < .5 ? 1. - smoothstep(0., .16, p) : smoothstep(.8, 1., p); v = ry(t * .35) * base * r * (1. + niv * .1) * (.82 + .18 * voile); s = 0.; tete = 0.; fl = 0.; }
+  v = ry(incl.x) * rx(incl.y) * v;
   float foc = max(ecran.x, ecran.y) * .9, ps = foc / max(foc - v.z, foc * .12); vec2 e = mix(A, B, q) + v.xy * ps;
   gl_Position = vec4(e.x / ecran.x * 2. - 1., 1. - e.y / ecran.y * 2., 0., 1.);
-  float prof = clamp(.5 + v.z / (2. * max(r, 1.)), 0., 1.), gros = g.w > .86 ? 1.7 : (g.w > .72 ? 2.1 : 1.35 + g.y * 1.5);
+  float prof = clamp(.5 + v.z / (2. * max(r, 1.)), 0., 1.), gros = g.w > .86 ? 1.05 : (g.w > .72 ? 1.45 : .85 + g.y);
   gl_PointSize = clamp(gros * dpr * (1. + tete * .35 - s * l * .35) * ps * (.8 + prof * .55) * (r < 110. ? .78 : 1.), 1., 20. * dpr);
   vec3 cy = mix(vec3(.18, .72, 1.), vec3(1., .66, .2), ambre), cl = mix(vec3(.82, .96, 1.), vec3(1., .93, .78), ambre), k = mix(cy * .75, mix(cy, cl, .35 + g.y * .4), prof); if (g.w > .72 && g.w < .86) k = cl; k = mix(k, vec3(.93, .99, 1.), clamp(fl * .75 + tete * .55, 0., 1.));
-  col = vec4(k, clamp((.3 + prof * .7) * (1. - s * min(1., l * 1.3) * .72) * (1. + tete * .5) * (1. + fl * .6) * (1. + niv * .35), 0., 1.)); }`;
-const PIXELS = 'precision mediump float; varying vec4 col; void main() { float a = smoothstep(.5, .06, length(gl_PointCoord - .5)) * col.a; gl_FragColor = vec4(col.rgb * a, a * .35); }', GRAINS = 18000;
+  col = vec4(k, clamp((.3 + prof * .7) * (1. - s * min(1., l * 1.3) * .72) * (1. + tete * .5) * (1. + fl * .6) * (1. + niv * .35), 0., 1.) * voile); }`;
+const PIXELS = 'precision mediump float; varying vec4 col; void main() { float a = smoothstep(.5, .2, length(gl_PointCoord - .5)) * col.a; gl_FragColor = vec4(col.rgb * a, a * .35); }', GRAINS = 45000;
 function preparer3d() {
   if (calme) return; const c = $('coeur3d'), gl = c.getContext('webgl', { alpha: true, antialias: false }); if (!gl) return;
   try {
     const pr = gl.createProgram(); for (const [t, x] of [[gl.VERTEX_SHADER, SOMMETS], [gl.FRAGMENT_SHADER, PIXELS]]) { const o = gl.createShader(t); gl.shaderSource(o, x); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); gl.attachShader(pr, o); }
     gl.linkProgram(pr); if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr)); gl.useProgram(pr);
-    const base = new Float32Array(GRAINS * 3), g = new Float32Array(GRAINS * 4), R = Math.random;
+    const base = new Float32Array(GRAINS * 3), g = new Float32Array(GRAINS * 4), R = Math.random; let tour = 0;
     for (let i = 0; i < GRAINS; i++) { const w = R(), a = R() * Math.PI * 2; let v;   // coquille, noyau et trois anneaux
       if (w < .86) { const k = w < .72 ? .92 + R() * .08 : R() ** .9 * .4, y = 1 - 2 * R(), r = Math.sqrt(1 - y * y); v = [Math.cos(a) * r * k, y * k, Math.sin(a) * r * k]; }
-      else { const n = i % 3, r = [1.2, 1.33, 1.46][n] + (R() - .5) * .025, t = [.4, -.75, 1.25][n]; v = [Math.cos(a) * r, Math.sin(a) * r * Math.sin(t), Math.sin(a) * r * Math.cos(t)]; }
+      else { const n = i % 3, r = [1.2, 1.33, 1.46][n] + (R() - .5) * .008, t = [.4, -.75, 1.25][n], a = tour++ * 2.39996; v = [Math.cos(a) * r, Math.sin(a) * r * Math.sin(t), Math.sin(a) * r * Math.cos(t)]; }
       base.set(v, i * 3); g.set([R(), R(), R(), w], i * 4); }
     for (const [n, d, t] of [['base', base, 3], ['g', g, 4]]) { gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, d, gl.STATIC_DRAW); const l = gl.getAttribLocation(pr, n); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, t, gl.FLOAT, false, 0, 0); }
     for (const n of ['ecran', 'A', 'B', 'incl', 'rA', 'rB', 'p', 't', 'niv', 'dpr', 'ambre']) C3.u[n] = gl.getUniformLocation(pr, n);
@@ -7294,11 +7297,13 @@ function dessiner3d(dt) {
   c.style.zIndex = page || C3.p > 0 ? 6 : 1; const flash = Math.exp(-(((C3.p - .87) / .045) ** 2)); corps.style.setProperty('--lueur', Math.min(1, Math.max(0, 1 - Math.sin(C3.p * Math.PI) * 3) * (.85 + lisse * .5) + flash)); corps.style.setProperty('--flash', 1 + flash * .9);
   gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.uniform2f(u.ecran, W, H); gl.uniform2f(u.A, a[0], a[1]); gl.uniform2f(u.B, b[0], b[1]); gl.uniform2f(u.incl, ...C3.incl);
   for (const [n, v] of [['rA', a[2] * .31], ['rB', b[2] * .4], ['p', C3.p], ['t', C3.t], ['niv', lisse], ['dpr', c.width / W], ['ambre', C3.ambre]]) gl.uniform1f(u[n], v);
-  gl.drawArrays(gl.POINTS, 0, GRAINS);
+  gl.drawArrays(gl.POINTS, 0, [GRAINS, 26000, 14000][C3.cran]);
 }
 function image(ms) {
   if (!calme) requestAnimationFrame(image);
-  if (document.hidden || ms - derniere < (occupe || (C3.p > 0 && C3.p < 1) ? 0 : 30)) return; const dt = Math.min(80, ms - derniere) / 1000; derniere = ms;   // 30 images/s au repos : ménage la carte graphique
+  const ecart = ms - C3.avant; C3.avant = ms;   // si la carte graphique ne suit pas, on baisse la qualité d'un cran plutôt que de saccader
+  if (C3.gl && C3.cran < 2 && ecart < 400) { C3.lent = ecart > 27 ? C3.lent + 1 : Math.max(0, C3.lent - 1); if (C3.lent > 45) { C3.cran++; C3.lent = 0; tailleOnde(); } }
+  if (document.hidden || ms - derniere < (occupe || (C3.p > 0 && C3.p < 1) ? 0 : document.hasFocus() ? 14 : 30)) return; const dt = Math.min(80, ms - derniere) / 1000; derniere = ms;   // fenêtre pas active : 30 images/s, pour ménager la carte graphique
   if (!page && !occupe) { if (!pres() && !calme) temps += dt; placer(); }
   dessinerCiel();
   const L = onde.width, R = L / 2, t = ms / 1000, n = 120, rgb = etat === 'pense' ? '255,181,71' : etat === 'parle' ? '214,247,255' : '79,214,255';
