@@ -74,8 +74,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2027.1.1.3"
-NOUVEAUTES = "Le cœur 3D voyage en boule jusqu'à sa place, avec de la poussière autour, quand tu ouvres une planète."
+VERSION = "2027.1.1.4"
+NOUVEAUTES = "Le cœur 3D file en comète de particules libres, sans tube, quand tu ouvres une planète."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -7257,15 +7257,16 @@ void main() {
   if (g.w < .72) b *= 1. + sin(b.x * 4. + t * 1.3) * sin(b.y * 5. - t * 1.1) * sin(b.z * 4.5 + t * .9) * (.09 + niv * .34) + niv * .1;
   else if (g.w < .86) b *= 1. + niv * .9 * g.y;
   b = ry(t * .35) * b; b += vec3(sin(b.y * 3.1 + t * .7 + g.x * 6.), sin(b.z * 2.7 + t * .77 + g.y * 6.), sin(b.x * 3.3 - t * .63 + g.z * 6.)) * .022;
-  float po = step(.74, g.z), x = clamp((p - mix(.05, .28, po) * g.x) / .72, 0., 1.), q = dx(x), r = mix(rA, rB, q), s = sin(PI * q) * step(x, .999), h = g.x * 2. - 1., k0 = sqrt(1. - h * h);   // la boule voyage ; un quart des grains (po) flotte autour comme de la poussière
-  vec3 l = vec3(sin(b.y * 4.3 + t * 1.5 + g.x * 6.), sin(b.z * 3.8 + t * 1.65 + g.y * 6.), sin(b.x * 4.6 - t * 1.35 + g.z * 6.)), d = vec3(cos(g.y * 6.283) * k0, h, sin(g.y * 6.283) * k0);
-  vec3 v = ry(incl.x) * rx(incl.y) * (ry(q * 5.) * b * r * (1. + s * (g.y * .55 - .12)) + l * r * .16 * s + d * rA * s * po * (.5 + fract(g.z * 31.) * 1.5));
+  // La comète : chaque grain part à son tour et suit sa propre courbe (pas de traînée en tube), puis la boule se reforme.
+  float q = dx((p - pow(g.x, 1.5) * .5) / .5), r = mix(rA, rB, q), s = max(0., sin(PI * q)), h = fract(g.x * 57.) * 2. - 1., k0 = sqrt(1. - h * h), an = g.y * 6.283 + q * 2.2 * (fract(g.z * 13.) - .3);
+  vec3 d = vec3(cos(an) * k0, h, sin(an) * k0), l = vec3(sin(d.y * 6.2 + t * 1.2 + g.x * 6.), sin(d.z * 5.4 + t * 1.3 + g.y * 6.), sin(d.x * 6.6 - t * 1.1 + g.z * 6.));
+  vec3 v = ry(incl.x) * rx(incl.y) * (b * r * (1. - s * .8) + d * rA * pow(s, .6) * (.3 + 2.1 * g.z) + l * rA * .16 * s);
   float foc = max(ecran.x, ecran.y) * .9, ps = foc / max(foc - v.z, foc * .12); vec2 e = mix(A, B, q) + v.xy * ps;
   gl_Position = vec4(e.x / ecran.x * 2. - 1., 1. - e.y / ecran.y * 2., 0., 1.);
   float prof = clamp(.5 + v.z / (2. * max(r, 1.)), 0., 1.), gros = g.w > .86 ? 1.7 : (g.w > .72 ? 2.1 : 1.35 + g.y * 1.5);
-  gl_PointSize = clamp(gros * dpr * (1. + s * .25) * ps * (.8 + prof * .55) * (r < 110. ? .78 : 1.), 1., 20. * dpr);
+  gl_PointSize = clamp(gros * dpr * (1. + s * .35) * ps * (.8 + prof * .55) * (r < 110. ? .78 : 1.), 1., 20. * dpr);
   vec3 cy = mix(vec3(.18, .72, 1.), vec3(1., .66, .2), ambre), cl = mix(vec3(.82, .96, 1.), vec3(1., .93, .78), ambre), k = mix(cy * .75, mix(cy, cl, .35 + g.y * .4), prof); if (g.w > .72 && g.w < .86) k = cl;
-  col = vec4(k, clamp((.3 + prof * .7) * (1. - s * po * .35) * (1. + niv * .35), 0., 1.)); }`;
+  col = vec4(k, clamp((.3 + prof * .7) * (1. - s * .15) * (1. + niv * .35), 0., 1.)); }`;
 const PIXELS = 'precision mediump float; varying vec4 col; void main() { float a = smoothstep(.5, .06, length(gl_PointCoord - .5)) * col.a; gl_FragColor = vec4(col.rgb * a, a * .35); }', GRAINS = 18000;
 function preparer3d() {
   if (calme) return; const c = $('coeur3d'), gl = c.getContext('webgl', { alpha: true, antialias: false }); if (!gl) return;
