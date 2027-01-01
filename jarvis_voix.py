@@ -74,7 +74,7 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2027.1.1.7"
+VERSION = "2027.1.1.8"
 NOUVEAUTES = "Micro du PC réparé : il ne reste plus figé après une panne, se relance tout seul et dit quand il n'entend rien."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
@@ -7111,15 +7111,18 @@ async function demarrerMicro() {
 }
 
 /* Gardien du micro : le relance s'il s'arrête, et le dit quand il n'entend rien */
-let tNiveau = Date.now(), tSon = Date.now(), tEcoute = 0;
+let tNiveau = Date.now(), tSon = Date.now(), tEcoute = 0, alerteMicro = '';
+function direMicro(t) { if (t) $('aide').textContent = t; else if (alerteMicro && $('aide').textContent === alerteMicro) majMainsLibres(); alerteMicro = t; }   // l'alerte part dès que tout va bien
 setInterval(() => {
-  if (!ws || ws.readyState !== 1 || !flux) return; const piste = flux.getAudioTracks()[0], jeu = $('sous').textContent.startsWith('Mode jeu');
-  if (!piste || piste.readyState === 'ended') { flux = null; $('aide').textContent = 'Le micro a été débranché ou coupé. Je le relance.'; demarrerMicro().then(() => { if (flux) setTimeout(() => { if (etat === 'repos') changeEtat('repos'); }, 2500); }); return; }
-  if (piste.muted) { $('aide').textContent = 'Windows ou le navigateur coupe le micro. Vérifie le bouton muet du micro.'; return; }
-  if (Date.now() - tNiveau > 9000) { tNiveau = Date.now(); demarrerMicro(); return; }
+  if (!ws || ws.readyState !== 1 || !flux) return; const piste = flux.getAudioTracks()[0];
+  if (!piste || piste.readyState === 'ended') { flux = null; direMicro('Le micro a été débranché ou coupé. Je le relance.'); demarrerMicro(); return; }
+  if (piste.muted) { direMicro('Windows ou le navigateur coupe le micro. Vérifie le bouton muet du micro.'); return; }
+  const jeu = $('sous').textContent.startsWith('Mode jeu');
+  if (!jeu && Date.now() - tNiveau > 9000) { tNiveau = Date.now(); demarrerMicro(); return; }
   tEcoute = etat === 'ecoute' ? tEcoute || Date.now() : 0;
-  if (jeu) $('aide').textContent = 'Mode jeu : le micro de cette page est en pause.';
-  else if (tEcoute && Date.now() - tEcoute > 4000 && tSon < tEcoute) $('aide').textContent = 'Aucun son ne sort de ce micro. Choisis-en un autre en haut à droite.';
+  if (jeu) direMicro('Mode jeu : le micro de cette page est en pause.');
+  else if (tEcoute && Date.now() - tEcoute > 4000 && tSon < tEcoute) direMicro('Aucun son ne sort de ce micro. Choisis-en un autre en haut à droite.');
+  else if (tSon > Date.now() - 4000 || !alerteMicro.startsWith('Aucun')) direMicro('');
 }, 2000);
 if (navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', listerMicros);
 
