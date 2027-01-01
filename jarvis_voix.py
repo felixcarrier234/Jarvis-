@@ -74,8 +74,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2027.1.1.1"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
-NOUVEAUTES = "Le cœur de Jarvis est maintenant en 3D sur le PC : des milliers de particules qui filent à leur place quand tu ouvres une planète."
+VERSION = "2027.1.1.2"  # à augmenter à chaque envoi sur GitHub : c'est ce qui déclenche « Mettre à jour »
+NOUVEAUTES = "Le cœur 3D se déplace deux fois plus lentement quand tu ouvres une planète."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -7284,7 +7284,7 @@ function preparer3d() {
 }
 function dessiner3d(dt) {
   const { gl, u, a, b } = C3, but = page ? 1 : 0, c = $('coeur3d');
-  C3.p = but > C3.p ? Math.min(1, C3.p + dt / 1.15) : Math.max(0, C3.p - dt / .95); C3.t += dt * (etat === 'pense' ? 3 : 1 + lisse); C3.ambre += ((etat === 'pense' ? 1 : 0) - C3.ambre) * .12;
+  C3.p = but > C3.p ? Math.min(1, C3.p + dt / 2.3) : Math.max(0, C3.p - dt / 1.8); C3.t += dt * (etat === 'pense' ? 3 : 1 + lisse); C3.ambre += ((etat === 'pense' ? 1 : 0) - C3.ambre) * .12;
   C3.incl = C3.incl.map((v, i) => v + ((souris[0] < 0 ? 0 : i ? (souris[1] / H - .5) * -.5 : (souris[0] / W - .5) * .7) - v) * .06);
   c.style.zIndex = page || C3.p > 0 ? 6 : 1; corps.style.setProperty('--lueur', Math.max(0, 1 - Math.sin(C3.p * Math.PI) * 3) * (.85 + lisse * .5));
   gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.uniform2f(u.ecran, W, H); gl.uniform2f(u.A, a[0], a[1]); gl.uniform2f(u.B, b[0], b[1]); gl.uniform2f(u.incl, ...C3.incl);
