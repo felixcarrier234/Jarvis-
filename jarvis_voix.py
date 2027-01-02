@@ -74,8 +74,8 @@ VOIX = [  # (nom, voix edge-tts, débit, hauteur, effet IA)
     ("Vivienne — France, naturelle (femme)", "fr-FR-VivienneMultilingualNeural", "+0%", "+0Hz", False),
     ("Denise — France (femme)", "fr-FR-DeniseNeural", "+0%", "+0Hz", False),
 ]
-VERSION = "2027.1.1.9"
-NOUVEAUTES = "Nouvel onglet Mental : 30 leçons de psychologie, de self-control et de confiance, à choisir dans une liste."
+VERSION = "2027.1.1.10"
+NOUVEAUTES = "Nouveau style « Élégant » : Jarvis répond en une phrase, sans adjectif ni formule. Il se change dans Réglages."
 MAJ_URL = "https://raw.githubusercontent.com/felixcarrier234/Jarvis-/claude/openjarvis-install-setup-3egtid/"
 WHISPER_MODEL = os.environ.get("JARVIS_WHISPER", "small")
 SILENCE_FIN = float(os.environ.get("JARVIS_SILENCE", "0.8"))  # secondes de silence = phrase finie (PC)
@@ -3516,9 +3516,9 @@ def date_heure() -> str:
 
 def system_prompt(extra: str = "", heure: bool = True) -> str:
     base = (
-        "Tu es Jarvis, l'assistant personnel de l'utilisateur. Tu réponds toujours en français, "
-        "de façon naturelle, chaleureuse et courte (1 à 3 phrases, va droit au but ; plus long seulement si on te demande des détails), car ta réponse sera lue "
-        "à voix haute. N'utilise pas de listes, d'emojis ni de mise en forme. "
+        "Tu es Jarvis, l'assistant personnel de l'utilisateur. Tu réponds toujours en français. "
+        + ("" if perso()["ton"] == "elegant" else "de façon naturelle, chaleureuse et courte (1 à 3 phrases, va droit au but ; plus long seulement si on te demande des détails). ")
+        + "Ta réponse sera lue à voix haute. N'utilise pas de listes, d'emojis ni de mise en forme. "
         "Tu as accès à l'agenda, aux courriels, à la météo, aux nouvelles et à Internet : quand c'est "
         "utile, ces informations te sont fournies dans son message. Ne dis jamais que tu n'y as pas "
         "accès. Tu peux aussi créer des rappels (« rappelle-moi … »), retenir des choses (« souviens-toi que … ») "
@@ -3861,6 +3861,8 @@ async def _messages_pour(chat_id: int, question: str) -> list[dict]:
 async def ask_jarvis(chat_id: int, question: str) -> str:
     messages = await _messages_pour(chat_id, question)
     answer = await llm(messages) or "Désolé, je n'ai pas de réponse."
+    if perso()["ton"] == "elegant":
+        answer = epurer(answer) or answer
     history[chat_id].append({"role": "user", "content": question})
     history[chat_id].append({"role": "assistant", "content": answer})
     noter(question, False, answer)
@@ -3948,10 +3950,17 @@ async def ask_jarvis_stream(chat_id: int, question: str, contexte: str = ""):
     messages = await _messages_pour(chat_id, question)
     if contexte:
         messages[-1]["content"] = f"{contexte}\n\n{messages[-1]['content']}"
-    toutes = []
+    toutes, elegant, vide = [], perso()["ton"] == "elegant", ""
     async for ph in phrases(llm_stream(messages)):
+        if elegant:
+            vide, ph = vide or ph, epurer(ph)
+            if not ph:
+                continue
         toutes.append(ph)
         yield ph
+    if not toutes and vide:   # sa réponse n'était qu'une formule (« D'accord. ») : on la garde
+        toutes.append(vide)
+        yield vide
     answer = " ".join(toutes) or "Désolé, je n'ai pas de réponse."
     if not toutes:
         yield answer
@@ -4067,7 +4076,17 @@ async def gerer_focus(q: str) -> str | None:
 # Personnalité : ton, humour, et comment il t'appelle
 # ---------------------------------------------------------------------------
 
-TONS = {"ami": ("Ami", "Tu parles comme un bon ami : détendu, chaleureux, tu tutoies."),
+ELEGANT = """Ton style : sobre et élégant. Tu tutoies.
+- Donne la réponse dès le premier mot, puis arrête-toi. Une phrase ; deux si c'est nécessaire.
+- S'il demande une explication, quatre phrases au plus : une idée par phrase.
+- Aucun adjectif ni adverbe, sauf s'il porte l'information (« froid », « en retard »).
+- Pas de formule (« bien sûr », « excellente question », « n'hésite pas »), pas de répétition de sa question, pas d'offre d'aide à la fin.
+- Des mots de tous les jours, des chiffres et des faits. Des phrases complètes et polies, jamais sèches.
+Exemples :
+« Est-ce que je mets un manteau ? » → « Oui. Il fait moins 8 et il neige à 17 heures. »
+« C'est quoi l'inflation ? » → « C'est la hausse des prix. Avec le même argent, tu achètes moins. »
+« J'ai peur de rater mon appel » → « Prépare ta première phrase. Le reste suivra. »"""
+TONS = {"elegant": ("Élégant", ELEGANT), "ami": ("Ami", "Tu parles comme un bon ami : détendu, chaleureux, tu tutoies."),
         "majordome": ("Majordome", ""),   # texte déjà dans system_prompt
         "direct": ("Direct", "Tu vas droit au but : phrases très courtes, aucun mot de politesse inutile, tu tutoies."),
         "coach": ("Coach", "Tu parles comme un entraîneur motivant : énergique, tu tutoies, tu pousses à passer à l'action, sans jamais rabaisser.")}
@@ -4081,6 +4100,9 @@ Q_APPELLE = re.compile(r"^\s*(?:jarvis\W+)?(?:appelle[- ]moi|tu peux m.appeler|j
 
 def perso() -> dict:
     s = load_settings()
+    if not s.get("style_elegant"):   # demandé le 1er janvier 2027 : réponses simples et droit au but (se change dans Réglages)
+        s.update(style_elegant=True, ton="elegant", majordome=False, humour=0)
+        save_settings(s)
     ton = "majordome" if s.get("majordome") else s.get("ton", "ami")
     return {"ton": ton if ton in TONS else "ami", "humour": min(3, max(0, int(s.get("humour", 1)))), "appel": s.get("appel", "patron")}
 
@@ -4104,13 +4126,39 @@ def oui_patron_texte() -> str:
 
 def perso_prompt() -> str:
     p = perso()
+    if p["ton"] == "elegant":
+        return ELEGANT + ("\n" + HUMOURS[p["humour"]][1] if p["humour"] else "") + "\nTu dis toujours la vérité. Si tu ne sais pas, dis-le."
     return " ".join(x for x in ("Ta personnalité :", TONS[p["ton"]][1], HUMOURS[p["humour"]][1],
                                 f"De temps en temps, tu l'appelles « {p['appel']} »." if p["appel"] and p["ton"] != "majordome" else "",
                                 "Si le sujet est triste, grave ou urgent, tu laisses tomber l'humour. Tu dis toujours la vérité, même quand tu blagues.") if x)
 
 
+VIDES = re.compile(r"^(?:bien sur|absolument|certainement|avec plaisir|excellente question|(?:c'est une )?bonne question|pas de probleme|parfait|super|d'accord)\b[\s,!.:;]*")
+FORMULES = re.compile(r"\bn'hesites? pas\b|^si tu (?:as|veux|desires|souhaites)\b.*\b(?:autres? questions?|savoir plus|besoin d'aide|en savoir|dis[- ]le|dis[- ]moi|demande|fais[- ]moi signe)\b"
+                      r"|\b(?:puis[- ]je|est-ce que je peux|je peux) (?:t'aider|faire) (?:avec |pour )?(?:autre chose|quelque chose d'autre)\b|^j'espere que (?:ca|cela)\b")
+
+
+def epurer(phrase: str) -> str:
+    """Style élégant : enlève les formules que l'IA ajoute quand même. Retourne '' si la phrase n'était que ça."""
+    morceaux = re.split(r"(?<=[.!?])\s+", phrase.strip())
+    if len(morceaux) > 1:
+        return " ".join(filter(None, map(epurer, morceaux)))
+    a = _sans_accents(phrase).replace("’", "'").strip()
+    if len(a) != len(phrase.strip()):
+        return phrase
+    if FORMULES.search(a):
+        return ""
+    if m := VIDES.match(a):
+        reste = phrase.strip()[m.end():].strip()
+        return reste[:1].upper() + reste[1:]
+    return phrase
+
+
 def gerer_perso(q: str) -> str | None:
     a = _sans_accents(q).replace("’", "'")
+    if re.match(r"^\s*(?:jarvis\W+)?(?:sois|parle|reponds)(?:[- ]moi)?\s+(?:plus |de facon |de maniere )?(?:elegante?|concis|bref|brievement|simplement|droit au but|court)\W*$", a):
+        regler_perso(ton="elegant", humour=0)
+        return "C'est noté."
     if m := Q_HUMOUR.search(a):
         p = perso()
         if m.group("n"):
